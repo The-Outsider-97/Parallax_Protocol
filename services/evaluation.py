@@ -29,7 +29,7 @@ from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInva
 from utils.pp_helpers import canonical_json_bytes
 
 Policy = Callable[[Observation], tuple[Action, ...]]
-POLICY_VERSION = "reference-2"
+POLICY_VERSION = "reference-3"
 LOOKAHEAD_HORIZON = 2
 LOOKAHEAD_HYPOTHESES = 8
 LOOKAHEAD_NODES = 100000
