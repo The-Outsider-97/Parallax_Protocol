@@ -142,7 +142,8 @@ class ParallaxApplication:
     def scenarios(self) -> tuple[dict[str, Any], ...]:
         with self._operation():
             return tuple({"id": s.id, "title": s.title, "rounds": s.rounds,
-                          "relay_count": len(s.relays), "trunk_count": len(s.trunks)}
+                          "relay_count": len(s.relays), "trunk_count": len(s.trunks),
+                          "qualification_profile": s.qualification_profile}
                          for s in self._scenarios.values())
 
     def _lookup(self, scenario_id: str) -> Scenario:

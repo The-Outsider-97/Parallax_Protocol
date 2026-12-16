@@ -151,7 +151,7 @@ async function refresh() {
   const previous = $("scenario").value;
   $("scenario").replaceChildren();
   for (const s of scenarios) {
-    const item = el("option", s.title + " · " + s.rounds + " rounds · " + s.relay_count + " relays");
+    const item = el("option", s.title + " · " + s.qualification_profile + " · " + s.rounds + " rounds · " + s.relay_count + " relays");
     item.value = s.id; $("scenario").append(item);
   }
   if (scenarios.some(s => s.id === previous)) $("scenario").value = previous;

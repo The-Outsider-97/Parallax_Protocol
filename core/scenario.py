@@ -104,9 +104,11 @@ def parse_tuning(raw: Any) -> Tuning:
 
 
 def parse_scenario(raw: Any, tuning: Tuning) -> Scenario:
-    keys = {"id", "title", "rounds", "relays", "trunks", "factions", "events", "demand",
+    keys = {"id", "title", "qualification_profile", "rounds", "relays", "trunks", "factions", "events", "demand",
             "resources", "initial_unserved", "base_slots", "max_slots", "collapse_offline"}
     m = _mapping(raw, keys, "scenario")
+    profile = m["qualification_profile"]
+    _check(type(profile) is str and profile in ("tutorial", "advanced"), "Invalid qualification profile.")
     rounds = _number(m["rounds"], 1, _MAX_ROUNDS, "rounds")
     relays = []
     for value in _items(m["relays"], "relays", 2, _MAX_RELAYS):
@@ -187,7 +189,7 @@ def parse_scenario(raw: Any, tuning: Tuning) -> Scenario:
     collapse = _number(m["collapse_offline"], 1, len(relays), "collapse threshold")
     _check(sum(r.offline for r in relays) < collapse and
            any(f.trust > tuning.hostile_trust for f in factions), "Scenario begins collapsed.")
-    return Scenario(_id(m["id"], "scenario ID"), _text(m["title"], "title"), tuning, rounds,
+    return Scenario(_id(m["id"], "scenario ID"), _text(m["title"], "title"), profile, tuning, rounds,
                     tuple(relays), tuple(trunks), tuple(factions), tuple(events), demand, resources,
                     _number(m["initial_unserved"], 0, 100000, "initial unserved"), base, maximum, collapse)
 

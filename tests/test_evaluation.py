@@ -79,6 +79,21 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(summary["highest_ranked_policies"],
                          sorted(r.policy_id for r in results if r.ranking == max(x.ranking for x in results)))
 
+    def test_advanced_scenario_requires_strategic_victory(self):
+        scenario = load_scenario("kappa-02")
+        self.assertEqual(scenario.qualification_profile, "advanced")
+        evidence = tuple(evaluate_repeated(scenario, policy, policy_id=name,
+                                           policy_version=POLICY_VERSION, repeat=2)
+                         for name, policy in POLICIES + STRESS_POLICIES)
+        results = {item.first.result.policy_id: item.first.result for item in evidence}
+        naive = results["highest-strain"]
+        self.assertNotEqual(naive.outcome, "victory")
+        self.assertEqual(set(dict(naive.action_counts)), {"stabilize"})
+        gate = qualification(evidence)
+        self.assertTrue(gate["checks"]["naive_highest_strain_does_not_win"])
+        self.assertTrue(gate["checks"]["investigative_reference_victory"], gate)
+        self.assertEqual(gate["status"], "pass", gate)
+
     def test_policy_receives_only_observation_and_invalid_action_fails(self):
         calls = []
         def invalid(obs):

@@ -1,4 +1,4 @@
-"""Core v1 regression fixtures; exercises real resolver and shared SLAI loader.
+"""Versioned core regression fixtures; exercises real resolver and shared SLAI loader.
 
 Test scenarios are deliberately small perturbations of the validated shipped
 scenario, not runtime fallback data. All test assertions use public or trusted
@@ -13,7 +13,7 @@ from dataclasses import replace
 from core.actions import apply_batch, operations, validate_batch
 from core.network import complete_repairs, delivered_service
 from core.economy import reserve_income
-from core.observation import observation_digest
+from core.observation import ghost_load_distortion, observation_digest
 from core.rules import (
     begin_round, commit_batch, compare_missions, legal_intents, new_game,
     objectives, observe, ranking_key, resolve_round, step, RoundInput, resolve_dynamics,
@@ -84,6 +84,7 @@ class ScenarioTests(EngineFixture):
             {"trunks": original["trunks"] + [original["trunks"][0]]},
             {"demand": [20]},
             {"collapse_offline": 0},
+            {"qualification_profile": "unknown"},
             {"events": [{**original["events"][0], "reveal_phase": "post_commit"}]},
             {"relays": [{**original["relays"][0], "load": True}] + original["relays"][1:]},
         ):
@@ -280,6 +281,25 @@ class NetworkTests(EngineFixture):
         self.assertEqual(s3.start_effects.recovered, (("C4", 2),))
         self.assertIsNone(relay(s3, "C4").repair_due)
 
+    def test_repair_must_finish_by_mission_deadline(self):
+        scenario = changed(self.scenario, "C4", strain=100, load=0,
+                           compromised=False, offline=True)
+        scenario = replace(scenario, rounds=3, demand=(20, 20, 20),
+                           events=(), initial_unserved=7)
+        action = Action("repair", "C4")
+        state = self.fresh(scenario)
+        self.assertIn(action, legal_intents(observe(state)))
+        state = begin_round(step(state, ()))
+        self.assertNotIn(action, legal_intents(observe(state)))
+        with self.assertRaisesRegex(InvalidActionError, "before the mission ends"):
+            commit_batch(state, (action,))
+        # Round-three completion is legal when committed on round one.
+        state = self.fresh(scenario)
+        state = begin_round(step(state, (action,)))
+        state = begin_round(step(state, ()))
+        self.assertFalse(relay(state, "C4").offline)
+        self.assertIsNone(relay(state, "C4").repair_due)
+
     def test_event_disclosure_and_trunk_resolution(self):
         shock = event("shock", 1, "trunk", "B1", "C4", -90)
         s = self.fresh(replace(self.scenario, events=(shock,)))
@@ -324,6 +344,42 @@ class InformationTests(EngineFixture):
                          validate_batch(b, [Action("audit", "C4")]))
         self.assertEqual(forecast(a, horizon=2, max_hypotheses=8),
                          forecast(b, horizon=2, max_hypotheses=8))
+
+    def test_distinct_compromise_counts_can_share_full_observation(self):
+        # A2 has drop 3; B1 and C4 have drops 1 and 2. A reported
+        # strain of 50 is compatible with healthy and compromised relays.
+        t = self.scenario.tuning
+        self.assertEqual(tuple(ghost_load_distortion(rid, t)
+                               for rid in ("A2", "B1", "C4")), (3, 1, 2))
+        def alternative(compromised):
+            relays = tuple(replace(r, strain=66 if r.id in compromised else 50,
+                                   compromised=r.id in compromised,
+                                   load=4 + (ghost_load_distortion(r.id, t)
+                                             if r.id in compromised else 0))
+                           for r in self.scenario.relays)
+            return self.fresh(replace(self.scenario, relays=relays))
+        left = alternative({"A2"})
+        right = alternative({"B1", "C4"})
+        self.assertEqual(sum(r.compromised for r in left.relays), 1)
+        self.assertEqual(sum(r.compromised for r in right.relays), 2)
+        a, b = observe(left), observe(right)
+        self.assertEqual(a.discrepancy, 3)
+        self.assertEqual(a, b)
+        self.assertNotEqual(state_digest(left), state_digest(right))
+        self.assertEqual(observation_digest(a), observation_digest(b))
+        self.assertEqual(legal_intents(a), legal_intents(b))
+        self.assertEqual(forecast(a, horizon=1, max_hypotheses=32),
+                         forecast(b, horizon=1, max_hypotheses=32))
+        sample = build_hypotheses(a, max_hypotheses=64)
+        self.assertTrue({1, 2}.issubset({sum(r.compromised for r in state)
+                                        for state in sample.states}))
+
+    def test_legacy_replay_version_rejected_explicitly(self):
+        raw = decode_json(build_replay(self.fresh()))
+        raw["rules_version"] = "pp-core-1"
+        raw["schema_version"] = 1
+        with self.assertRaisesRegex(ReplayIntegrityError, "made with pp-core-1"):
+            restore_replay(canonical_json_bytes(raw))
 
     def test_public_alert_persists(self):
         s = self.fresh()

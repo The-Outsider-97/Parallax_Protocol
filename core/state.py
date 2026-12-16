@@ -13,7 +13,7 @@ from utils.pp_errors import StateInvariantError
 from utils.pp_helpers import MAX_SAFE_INTEGER, canonical_sha256, round_half_up
 
 RULES_VERSION = "pp-core-2"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 RESOURCE_NAMES = ("energy", "bandwidth", "credits")
 FACTION_IDS = ("helios", "meridian", "verdant")
 
@@ -162,6 +162,7 @@ class Event:
 class Scenario:
     id: str
     title: str
+    qualification_profile: str
     tuning: Tuning
     rounds: int
     relays: tuple[Relay, ...]
