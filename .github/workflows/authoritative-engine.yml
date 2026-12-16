@@ -16,7 +16,7 @@ permissions:
 jobs:
   engine:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -50,3 +50,8 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
         run: python -c "import subprocess, sys, tempfile; from pathlib import Path; tmp = tempfile.TemporaryDirectory(); subprocess.run([sys.executable, '-m', 'app', '--check', '--data-dir', str(Path(tmp.name) / 'data')], check=True); tmp.cleanup()"
+      - name: Produce reference-policy and profiling evidence (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.slai-dependency
+        run: python -m services.evaluation --stress --repeat 3 --profile --memory --storage

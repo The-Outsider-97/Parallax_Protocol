@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Controller integration, remote/multi-user transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation and replay-linked profiling are implemented; successful runtime qualification, live controller integration, remote/multi-user transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). The user guide is reserved at `docs/USER_GUIDE.md` and is not yet populated.
 
@@ -806,9 +806,11 @@ The preceding prototype assessment reported collapse for all four supplied polic
 
 Before release, demonstrate at least one reproducible legal winning trajectory for each intended playable standard scenario. Then establish credible observation-only strategies capable of winning; a hidden-state oracle trajectory alone is not adequate evidence of fair difficulty. Evaluate multiple policy archetypes, scenario families and held-out conditions. Run human playtests to measure comprehension, perceived fairness and recovery opportunities. Publish the exact rules version, scenario, policy versions and benchmark configuration alongside results.
 
+The authoritative offline harness is now implemented in `services/evaluation.py`. Run `python -m services.evaluation --stress --repeat 2` against the real SLAI foundation to evaluate seven reference policies and three targeted stress policies. Reports include actual terminal outcomes and replay SHA-256 identities, not precomputed claims. See [evaluation and profiling guide](docs/EVALUATION.md) for private replay export, measurement methodology and limitations.
+
 ### 17.3 Performance gates
 
-Measure headless simulation throughput, observation and forecast costs, controller decision latency, search-node counts, memory and UI responsiveness. Establish explicit budgets for supported hardware and network profiles before claiming scalability or production readiness. Optimize measured hotspots without weakening validation, determinism or information isolation.
+Measure headless simulation throughput, observation and forecast costs, controller decision latency, search-node counts, memory and UI responsiveness. Establish explicit budgets for supported hardware and network profiles before claiming scalability or production readiness. Optimize measured hotspots without weakening validation, determinism or information isolation. The optional `--profile --memory --storage` evaluation flags collect engine-stage timings, initial-snapshot measurements, Python allocation peaks and real SQLite-backed application timings, including an actual restart. No performance threshold or measured improvement has yet been certified.
 
 ## 18. Development status and roadmap
 
@@ -822,7 +824,8 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `services/replay.py` | Private replay/checkpoint restoration by re-executing every accepted batch and verifying digests; terminal historical debrief reconstruction. |
 | `services/match.py` | Guarded single-mission lifecycle and private persistent session snapshot, including pending commitments. |
 | `app/`, `api/` | Local single-operator API using shared SLAI HTTP and SQLite tools; transactional mission persistence, immutable command receipts, restart recovery, bounded forecasts and terminal-only debrief/replay. No remote or multi-user transport. |
-| `controllers/`, `services/evaluation.py` | Reserved interfaces; NPC/SLAI orchestration and evaluation harness remain to be implemented. |
+| `services/evaluation.py` | Offline observation-only reference/stress policies, deterministic mission evaluation, replay-linked metrics, headless and persistent application profiling. Runtime and numerical balance certification remain outstanding. |
+| `controllers/` | Reserved live controller interfaces; NPC/SLAI orchestration remains unimplemented. |
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |

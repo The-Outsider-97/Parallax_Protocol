@@ -1,0 +1,139 @@
+# Offline evaluation and performance qualification
+
+This guide describes the implemented `services/evaluation.py` harness for the
+authoritative Python engine. It does not claim that a reference policy wins
+Sector Kappa or that any performance target has passed. Use the actual pinned
+SLAI foundation specified in the root README, on the Python import path; no
+substitute configuration loader, storage backend or game implementation exists.
+
+## Run
+
+From the repository root, using the same interpreter and dependency setup as
+the test suite:
+
+```sh
+python -m services.evaluation --help
+python -m services.evaluation --stress --repeat 2
+python -m services.evaluation --policy lookahead --repeat 3 --profile
+python -m services.evaluation --stress --repeat 3 --profile --memory --storage --output evaluation-run
+python -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+The existing authoritative-engine workflow also includes a manual-dispatch-only
+benchmark on Ubuntu/Python 3.12 after the normal real-dependency tests and
+launcher check. Its output appears in CI logs; it does not upload private replay
+files. Routine push/PR jobs run the regression suite without duplicating this
+longer profiling command.
+
+By default, the harness evaluates the seven reference policies on the shipped
+`kappa-01` scenario twice. `--scenario ID` and `--config PATH` select another
+validated scenario. Use separate runs for distinct configurations; scenario
+digests distinguish them even if their human-readable ID is unchanged.
+`--repeat` accepts 1–20. Repetition compares complete deterministic results and
+byte-identical private replays. A single repetition cannot establish repeatability.
+A policy exception, invalid batch, forecast failure, inconsistent replay or
+storage mismatch fails the run; it is not replaced with a pass or fabricated score.
+
+`--output` must identify a new directory under an existing parent. The harness
+writes one private replay per selected policy and a report after all evaluations
+succeed. Report creation is not a transactional archive operation; a filesystem
+failure may leave a partial directory. Do not treat a directory without a complete
+report as a completed run. Replays contain the entire frozen scenario, including
+hidden information. Protect the directory, particularly Windows ACLs, and never
+serve it through the public gameplay interface.
+
+## Policies
+
+All policies are deterministic, versioned heuristics. They receive only the
+immutable public Observation; decisions are canonicalized and validated using
+the same action catalogue and batch validator as a player. These are trusted
+in-process Python callables, not a sandbox for arbitrary third-party code or a
+live NPC/SLAI orchestration implementation. They are intentionally transparent
+and independently measurable, not calibrated expert agents.
+
+| Policy | Diagnostic purpose |
+| --- | --- |
+| idle | Unmanaged deterioration; submit a valid empty batch |
+| reactive | Visible strain and repair response |
+| preventive | Public pressure, workload, hardware and disclosed event risk |
+| workload | Recovery, reroute and limited containment |
+| diplomacy | Trust, faction leverage and reserve decisions |
+| combined | Mixed maintenance, audit, workload and diplomatic priorities |
+| lookahead | Rank a bounded set of legal heuristic batches and single intents by selected-hypothesis outcomes |
+| reserve-only | Stress repeated free reserve draws and trust penalties |
+| negotiate-only | Stress repeated negotiation, leverage and resource effects |
+| shed-only | Stress free shedding, conservation, service and trust effects |
+
+The three last policies are included with `--stress`, or individually with
+`--policy NAME`. A stress policy winning would warrant review, not automatically
+prove an exploit. A stress policy collapsing does not prove that no exploit exists.
+
+The lookahead policy compares an empty batch, five heuristic batches and up to
+four single intents, deduplicated and sorted canonically. Each candidate uses
+horizon 2, at most 8 selected hypotheses and a 100,000-node search budget. It
+prefers fewer early terminal samples, lower worst sampled offline count and
+service shortfall, then greater sampled stability and lower weighted cost.
+These priorities and budgets are reference-policy design choices, not
+calibrated game rewards. The ranges are not guaranteed global bounds or
+probability intervals. Budget exhaustion before finding a consistent hypothesis
+fails explicitly. No private state, future undisclosed event or oracle is used.
+The policy registry and policy version must be updated together when behavior changes.
+
+## Result contract
+
+Each terminal evaluation records the scenario digest, rules/schema versions,
+policy identity/version, terminal state digest and SHA-256 of exact replay bytes.
+The evaluator reconstructs the replay and compares the entire terminal state.
+The report additionally records objective status, authoritative ranking, final
+stability, completed rounds, scheduled and completed demand, delivered and
+capped cumulative service, final and peak offline counts, shortfall rounds,
+faction trust, final balances, spending, actual regeneration and reserve credits,
+action and action-result frequencies, pass count and workload ledger.
+
+The summary ranks only runs with the same frozen scenario identity, identifies
+ties, observed victorious/collapsed policies, and accepted action counts.
+No observed victory is evidence about the tested policies only, not a proof of
+scenario impossibility. A victory is evidence of one reproducible policy trace,
+not proof of fairness, robustness, or adequate human playability. The policy
+version is a declared identifier, not a cryptographic signature of policy code.
+Archive the actual repository revision and environment alongside any published results.
+
+## Performance methodology
+
+- `--profile`: wall-clock nanoseconds measured by a monotonic timer. Per-mission
+  stage totals cover initialization, observation, policy decision, commitment,
+  resolution, advancement, replay creation and replay restoration. The report
+  retains individual repeated-run samples and their median per stage. Timings
+  are separate from deterministic identity.
+- Initial snapshot microbenchmarks measure observation generation, canonical
+  serialization, legal-intent enumeration and bounded forecasting independently
+  after one warm-up call. Forecast reports include actual search-node count,
+  hypothesis count and exhaustiveness flag. These are initial-state samples,
+  not worst-case mission or large-graph measurements.
+- `--memory` requires `--profile` and measures peak traced Python allocations in
+  a separate invocation of each initial-snapshot primitive, outside the
+  timing samples. This is not process RSS or native allocation measurement.
+- `--storage`: opens a real fresh private SQLite application, creates the same
+  mission, reads observations, profiles a bounded application forecast, commits
+  legal actions, closes/reopens the application after the first commit, checks
+  the exact restored lock and observation, finishes the mission, exports the
+  replay, audits storage and compares its bytes to the headless replay.
+  Measurements are per-stage totals for a single persistent run per policy,
+  not HTTP latency, throughput under concurrency, or crash/power-loss testing.
+
+Report the interpreter, OS, machine architecture, graph size and mission horizon
+with measurements. Run on representative hardware, several graph sizes and
+different scenario conditions. Do not combine machine-specific durations with
+deterministic policy results. No latency or memory acceptance threshold is
+imposed until an actual baseline has been collected.
+
+## Release interpretation
+
+The harness provides a repeatable mechanism for collecting evidence. It does
+not certify a winning policy, optimal strategy, balanced configuration,
+independent security sandbox, full graphical gameplay or agent integration.
+Before SLAI integration, run the full real dependency matrix, collect benchmark
+reports from the shipped profile, investigate any observed collapse or exploit,
+evaluate controlled configuration variants and held-out scenarios, and complete
+human playtesting. Keep the candidate configuration frozen until measured
+evidence justifies a documented adjustment.
