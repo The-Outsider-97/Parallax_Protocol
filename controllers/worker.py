@@ -23,20 +23,20 @@ def main() -> int:
         root = Path(sys.argv[1]).resolve(strict=True)
         sys.path[:0] = [str(root), str(Path(__file__).resolve().parents[1])]
         from controllers.protocol import (
-            VERSION, SLAI_ALLOWED_REVISIONS, AGENT_OPERATIONS, INTENTS, frame, read_frame, request, binding,
+            SLAI_ALLOWED_REVISIONS, AGENT_OPERATIONS, INTENTS, write_frame, read_frame, request, binding,
+            startup_message,
         )
-        from applications.tools.agents import AgentHub, AgentSpec
-
-        specs = (
-            AgentSpec("reasoning", "Reasoning Agent", "reasoning_agent", "ReasoningAgent", "Public evidence inference"),
-            AgentSpec("planning", "Planning Agent", "planning_agent", "PlanningAgent", "Feasible strategic intent decomposition"),
-        )
-        hub = AgentHub(specs)
         mode = os.environ.get("PARALLAX_WORKER_MODE", "")
         revision = sys.argv[2]
         if mode not in ("reasoning", "full") or revision not in SLAI_ALLOWED_REVISIONS:
             return 2
         try:
+            from applications.tools.agents import AgentHub, AgentSpec
+            specs = (
+                AgentSpec("reasoning", "Reasoning Agent", "reasoning_agent", "ReasoningAgent", "Public evidence inference"),
+                AgentSpec("planning", "Planning Agent", "planning_agent", "PlanningAgent", "Feasible strategic intent decomposition"),
+            )
+            hub = AgentHub(specs)
             reasoner = hub.require("reasoning")
             planner = hub.require("planning") if mode == "full" else None
             reasoner.rule_engine.auto_weight_adjustment = False
@@ -84,12 +84,14 @@ def main() -> int:
                 goal = Task("pp_turn", TaskType.ABSTRACT, id="pp_turn",
                             methods=methods, duration=1.0)
                 planner.register_task(goal)
-        except Exception:
+        except Exception as exc:
             traceback.print_exc(file=sys.stderr)
-            output.write(frame({"protocol": VERSION, "status": "error", "error": "dependency_missing"}))
+            # AgentHub deliberately wraps missing dependencies in DependencyMissing.
+            # Do not place raw exception data or local paths on the protocol.
+            error = "dependency_missing" if isinstance(exc, ImportError) or type(exc).__name__ == "DependencyMissing" else "initialization_failed"
+            write_frame(output, startup_message(revision, mode, error=error))
             return 1
-        output.write(frame({"protocol": VERSION, "status": "ready", "revision": revision,
-                            "mode": mode, "agents": ["reasoning", "planning"] if planner else ["reasoning"]}))
+        write_frame(output, startup_message(revision, mode))
         while True:
             try:
                 raw = read_frame(sys.stdin.buffer)
@@ -155,10 +157,10 @@ def main() -> int:
                     raise RuntimeError("Incomplete AgentHub call evidence")
                 result = {"intent": intent, "targets": targets, "agents": agents,
                           "conclusions": conclusions, "calls": calls}
-                output.write(frame({**binding(req), "status": "ok", "result": result}))
+                write_frame(output, {**binding(req), "status": "ok", "result": result})
             except Exception:
                 traceback.print_exc(file=sys.stderr)
-                output.write(frame({**binding(req), "status": "error", "error": stage + "_failed"}))
+                write_frame(output, {**binding(req), "status": "error", "error": stage + "_failed"})
                 # Failed state is not reused or silently reset.
                 return 1
 

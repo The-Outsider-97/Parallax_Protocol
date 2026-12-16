@@ -179,3 +179,15 @@ reports from the shipped profile, investigate any observed collapse or exploit,
 evaluate controlled configuration variants and held-out scenarios, and complete
 human playtesting. Keep the candidate configuration frozen until measured
 evidence justifies a documented adjustment.
+
+## Headless SLAI controller qualification
+
+The existing evaluator calls every controller through the same observation-only Policy contract. The SLAI worker uses the actual shared AgentHub, Reasoning forward-chaining and Planning task decomposition; no mock agent or fallback NPC can satisfy the acceptance gate. The host generates and validates legal batches and uses shared forecast hypotheses for both the forecast-only and SLAI-directed arms. Protocol `pp-controller-3` binds startup success or failure to the requested reviewed revision and mode, and binds decision responses to the original request, observation token and feature digest. Separate subprocess staging and a restricted environment are not an OS security sandbox. Use a dedicated trusted SLAI checkout and environment; do not grant the worker access to private mission storage in an untrusted deployment.
+
+Run against a clean dedicated SLAI checkout at the reviewed main commit `c0205ede00679b7b19180d26098ee0f8b27a8b7e` with that checkout's real dependencies installed, outside the Parallax tree. Set the host PYTHONPATH to the compatible SLAI foundation as described in README. With a supported Python runtime, the following single command runs real-agent acceptance, then all benchmark arms twice on both shipped scenarios and three predeclared advanced variants. It returns nonzero on acceptance or qualification failure and does not replace failed results with NPC scores.
+
+```sh
+python -m tests.controller_slai --slai-checkout /path/to/clean/SLAI --slai-python /path/to/slai/python --qualify --output step3-evidence
+```
+
+The evidence directory is private: it contains real replay bytes, agent traces, timings and diagnostics. The explicit real acceptance suite verifies complete missions, worker termination, POSIX worker suspension/deadline failure and observation-equivalence; Windows transport deadline tests remain separate. The benchmark reports paired ranking comparisons against the naive, reference and shared forecast-only policies. Stronger performance than forecast-only is an independent optional gate (`services.controller_evaluation --require-improvement`), not inferred from agent calls. See VERIFICATION.md for results actually executed. No training, competitive UI or remote multiplayer is part of this gate.

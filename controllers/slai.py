@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from controllers.protocol import (
     VERSION, SLAI_ALLOWED_REVISIONS, MAX_FRAME, frame, decode_frame, request, response, feature_digest,
+    startup_response,
 )
 from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, intent_matches, select
 from controllers.transport import WorkerTransport
@@ -245,10 +246,12 @@ class SLAIController:
                     cwd=self.checkout, env=env, max_frame=MAX_FRAME,
                 )
                 ready = self._exchange(None, self.startup_timeout)
-                expected = {"protocol": VERSION, "status": "ready", "revision": self.revision,
-                            "mode": self.mode, "agents": ["reasoning", "planning"] if self.mode == "full" else ["reasoning"]}
-                if ready != expected:
-                    raise ControllerDependencyError("Required SLAI agents did not initialize.")
+                try:
+                    startup_response(ready, self.revision, self.mode)
+                except ValueError as exc:
+                    raise ControllerProtocolError("Worker startup response did not match the requested runtime.") from exc
+                if ready["status"] == "error":
+                    raise ControllerDependencyError("Required SLAI agents did not initialize: " + ready["error"])
                 self.startup_ms = (perf_counter_ns() - started) // 1_000_000
             except OSError as exc:
                 self._stop()

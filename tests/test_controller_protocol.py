@@ -7,7 +7,7 @@ import unittest
 
 from controllers.protocol import (
     MAX_FRAME, VERSION, binding, decode_frame, feature_digest, frame, read_frame,
-    request, response,
+    request, response, write_frame, startup_message, startup_response, SLAI_REVISION,
 )
 
 
@@ -27,6 +27,39 @@ def example(mode="full"):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_startup_binding_and_explicit_failures(self):
+        for mode in ("reasoning", "full"):
+            ready = startup_message(SLAI_REVISION, mode)
+            self.assertEqual(startup_response(ready, SLAI_REVISION, mode), ready)
+            for error in ("dependency_missing", "initialization_failed"):
+                failure = startup_message(SLAI_REVISION, mode, error=error)
+                self.assertEqual(startup_response(failure, SLAI_REVISION, mode), failure)
+            for bad in ({**ready, "revision": "stale"}, {**ready, "mode": "invalid"},
+                        {**ready, "agents": []}, {**ready, "extra": True},
+                        {"status": "error", "error": "dependency_missing"},
+                        {**ready, "status": "error", "error": "unknown"}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    startup_response(bad, SLAI_REVISION, mode)
+
+    def test_write_frame_short_write_and_flush(self):
+        class ShortWriter(BytesIO):
+            flushed = False
+            def write(self, data):
+                return super().write(data[:7])
+            def flush(self):
+                self.flushed = True
+                super().flush()
+        req, _ = example()
+        stream = ShortWriter()
+        write_frame(stream, req)
+        self.assertEqual(stream.getvalue(), frame(req))
+        self.assertTrue(stream.flushed)
+        class StalledWriter(BytesIO):
+            def write(self, data):
+                return 0
+        with self.assertRaises(OSError):
+            write_frame(StalledWriter(), req)
+
     def test_roundtrip_and_both_modes(self):
         for mode in ("reasoning", "full"):
             with self.subTest(mode=mode):
