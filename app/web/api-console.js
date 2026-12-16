@@ -227,9 +227,55 @@ function renderDraft() {
   for (const a of actions || []) for (const name of Object.keys(cost)) cost[name] += view.operation_costs[a.kind][name];
   const remaining = view.observation.resources;
   const affordable = Object.keys(cost).every(name => cost[name] <= remaining[name]);
-  $("budget").textContent = (actions || []).length + " / " + view.observation.slots + " action slots · cost E/B/C " +
-    Object.values(cost).join(" / ") + (view.committed ? " · locked" : affordable ? " · within visible resources" : " · exceeds visible resources");
+  $("budget").textContent = (actions || []).length + " / " + view.observation.slots + " action slots · cost " +
+    costLabel(cost) + (view.committed ? " · locked" : affordable ? " · within visible resources" : " · exceeds visible resources");
   // The host still validates simultaneous conflicts and all combined legality.
+}
+const operationHelp = Object.freeze({
+  stabilize: "Reduce relay strain; an audit in the same batch improves the effect and avoids wear.",
+  hard_reset: "Rapidly reduce strain at the cost of hardware wear; can spread strain to neighbors.",
+  overhaul: "Restore hardware and the weakest incident trunk; adds strain.",
+  repair: "Schedule recovery of an offline relay, restoring limited unserved load after a delay.",
+  reroute: "Transfer load over an eligible trunk, subject to true source load and destination headroom.",
+  shed: "Remove load to relieve pressure; reduces service and may damage faction trust.",
+  quarantine: "Reduce coupling temporarily at the cost of delivered service.",
+  audit: "Temporarily verify a relay's telemetry and improve simultaneous stabilization.",
+  negotiate: "Improve faction trust, subject to the current faction conditions.",
+  reserve: "Request energy for the next round at a faction trust cost."
+});
+const objectiveNames = ["Stability streak", "All factions meet leverage thresholds",
+                        "No relay went offline", "No service shortfall"];
+function costLabel(cost) {
+  return ["energy", "bandwidth", "credits"].filter(name => cost[name] !== 0)
+    .map(name => cost[name] + " " + name).join(", ") || "no resource cost";
+}
+function updateOperationHelp() {
+  const action = view?.legal_actions[Number($("operation").value)];
+  $("operation-help").textContent = action ? operationHelp[action.kind] : "No available operation.";
+}
+function recoveryOnlyUpperBound(o) {
+  // A conditional estimate, not a proof: future disclosed/undisclosed events
+  // may add workload. No private event schedule is consulted.
+  const earliest = o.round + (o.phase === "review" ? 1 : 0);
+  const recoverable = o.relays.filter(r => r.offline &&
+    (r.repair_due ?? earliest + o.tuning.repair_delay) <= o.rounds);
+  return o.assigned_meter + Math.min(o.unserved,
+    recoverable.reduce((total, r) => total + Math.min(r.capacity, o.tuning.repair_load), 0));
+}
+function renderGoals(o) {
+  const finalDemand = o.demand_schedule.at(-1), offline = o.relays.filter(r => r.offline).length;
+  const hostile = o.factions.filter(f => f.trust <= o.tuning.hostile_trust).length;
+  const items = [
+    "True stability ≥ " + o.tuning.victory_stability + "% (reported estimate " + o.estimated_stability + "%; not proof)",
+    "No offline relays (currently " + offline + ")",
+    "Meet final demand " + finalDemand + " (current delivered " + o.delivered + ")",
+    "All factions above " + o.tuning.hostile_trust + "% trust (currently " + hostile + " hostile)"
+  ];
+  $("goals").replaceChildren(...items.map(item => el("li", item)));
+  const upper = recoveryOnlyUpperBound(o), warning = $("recovery-warning");
+  warning.hidden = o.phase === "terminal" || upper >= finalDemand;
+  warning.textContent = warning.hidden ? "" : "Service recovery risk: current assigned load plus recoverable unserved load is at most " +
+    upper + " of final demand " + finalDemand + ", without additional workload from events.";
 }
 function render() {
   const o = view.observation;
@@ -238,6 +284,7 @@ function render() {
   $("phase").textContent = "Round " + o.round + "/" + o.rounds + " · " + o.phase + (view.committed ? " · batch locked" : "");
   const metrics = $("metrics"); metrics.replaceChildren();
   for (const [name,val] of [["Round",o.round+"/"+o.rounds],["Public stability estimate",o.estimated_stability+"%"],["Delivered / demand",o.delivered+"/"+o.demand],["Assigned",o.assigned_meter],["Unserved",o.unserved],["Shed",o.shed],["Discrepancy",o.discrepancy],["Energy",o.resources.energy],["Bandwidth",o.resources.bandwidth],["Credits",o.resources.credits],["Slots",o.slots]]) metric(metrics,name,val);
+  renderGoals(o);
   graph(o);
   table("relays",["Relay","Status","Reported strain","Load / capacity","Integrity","Verified"],o.relays.map(r=>[r.id,r.status,r.strain,r.load+"/"+r.capacity,r.integrity,r.verified?"Yes":"No"]));
   table("trunks",["From","To","Integrity"],o.trunks.map(t=>[t.a,t.b,t.integrity]));
@@ -247,9 +294,10 @@ function render() {
   $("operation").replaceChildren();
   for (const [i,a] of view.legal_actions.entries()) {
     const c=view.operation_costs[a.kind];
-    const option=el("option",label(a)+" · E/B/C "+[c.energy,c.bandwidth,c.credits].join("/"));
+    const option=el("option",label(a)+" · "+costLabel(c));
     option.value=String(i);$("operation").append(option);
   }
+  updateOperationHelp();
   renderDraft(); invalidateProjection();
   const h = o.history.at(-1);
   $("review").replaceChildren();
@@ -287,7 +335,7 @@ async function showHome() { view=null; draft=[]; save(ACTIVE,null); $("mission")
 async function debrief() {
   if(nextFrame===null || view?.observation.phase!=="terminal") return;
   const data=await request(missionPath(view.match_id)+"/debrief?start_round="+nextFrame+"&limit=5");
-  $("summary").replaceChildren(el("p",data.summary.outcome+" · "+data.summary.completed_rounds+" completed rounds · true stability "+data.summary.stability+"%"),el("p","Objectives: "+data.summary.objectives.join(" · ")+" · cumulative service "+data.summary.cumulative_service));
+  $("summary").replaceChildren(el("p",data.summary.outcome+" · "+data.summary.completed_rounds+" completed rounds · true stability "+data.summary.stability+"%"),el("p","Objectives: "+data.summary.objectives.map((status, i) => objectiveNames[i] + ": " + status).join(" · ")+" · cumulative service "+data.summary.cumulative_service));
   for(const frame of data.frames) {
     const d=el("details");d.append(el("summary","Round "+frame.round+" · actual stability "+frame.true_stability+"%"));
     const ul=el("ul");for(const r of frame.true_resolved_relays) ul.append(el("li",r.id+" · true strain "+r.strain+" · load "+r.load+" · integrity "+r.integrity+" · "+(r.compromised?"compromised":"not compromised")));
@@ -341,6 +389,7 @@ $("prev").addEventListener("click",()=>run(async()=>{offset=Math.max(0,offset-PA
 $("next").addEventListener("click",()=>run(async()=>{offset+=PAGE;await listMatches();}));
 $("home-button").addEventListener("click",()=>run(showHome));
 $("sync").addEventListener("click",()=>run(()=>openMission(view.match_id)));
+$("operation").addEventListener("change",updateOperationHelp);
 $("add").addEventListener("click",()=>run(async()=>{
   if(!planning())return;
   const a=view.legal_actions[Number($("operation").value)];
