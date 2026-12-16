@@ -1,5 +1,5 @@
 # Parallax Protocol
-
+![LOGO](assets/logo.png)
 **Deterministic systemic strategy · Partial observability · Competitive operations · SLAI intelligence**
 
 Parallax Protocol is a turn-based science-fiction strategy game for the R-Games ecosystem. Players command a deteriorating orbital relay network, allocate scarce resources, interpret incomplete telemetry, negotiate faction support and prevent cascading infrastructure failure.
