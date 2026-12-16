@@ -26,6 +26,22 @@ and reloads the active mission. A private database persists actual mission
 state even across a server restart. Reopen the authenticated launch URL after
 a restart if required.
 
+## Victory and optional objectives
+
+At the deadline, victory requires true stability at or above the scenario's
+victory threshold, no offline relays, final service demand met, and every
+faction above the hostile trust threshold. Avoid earlier collapse. The goal
+panel uses public telemetry only; a reported stability estimate does not
+establish actual stability. The recovery warning considers current offline
+relays and feasible repair deadlines, capped by the available unserved load.
+It is conditional, not a proof of impossibility: future events or different
+recovery paths can change the situation.
+
+The four additional ranking objectives are distinct from victory conditions:
+maintain the required stability streak, meet every faction's leverage
+threshold at the deadline, never lose a relay, and never fall below service
+demand. The terminal debrief names these objectives individually.
+
 ## Planning
 
 The dashboard displays reported stability, delivered service/demand, assigned
@@ -38,6 +54,7 @@ stability are not hidden true conditions. Factions show public trust and
 leverage thresholds. Only disclosed events appear.
 
 Choose one of the legal single-operation intents and add it to the draft.
+The selection displays a short operation explanation and named resource costs.
 The displayed costs come from the authoritative catalogue of the frozen
 scenario; draft resource totals are simple addition, not a legality decision.
 The server enforces simultaneous conflicts and affordability. Remove an
@@ -53,9 +70,13 @@ not probabilities or guaranteed global limits; subsequent projected rounds
 pass and undisclosed events remain unknown. Forecasts are invalidated when
 the draft changes or the mission reloads.
 
-Commit batch locks the exact batch. It cannot be undone. Resolve committed
-round executes it once. Inspect the public round review and select Advance
-to next round when available. Resolve and advance are distinct operations.
+Commit batch locks the exact batch. It cannot be undone. Resolve and advance
+executes the committed round and proceeds to planning only after the exact
+review revision has been acknowledged. Resolve and review retains the separate
+review step; select Advance to next round when available. The host still
+performs distinct operations with separate receipts. If a response is lost,
+retry the pending command before proceeding; no additional command is sent
+while a response is uncertain.
 The client never computes game physics, resource income, legal action
 enumeration, terminal outcomes or rankings.
 

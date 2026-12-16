@@ -1,0 +1,2 @@
+# Parallax-owned runtime dependency; the pinned SLAI foundation is separate.
+PyYAML==6.0.2

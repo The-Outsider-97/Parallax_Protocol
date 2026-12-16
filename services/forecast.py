@@ -8,11 +8,13 @@ No unseen future events are invented or obtained from the real scenario.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
+from itertools import islice, product
 
 from core.actions import validate_batch
 from core.economy import reserve_income
 from core.network import complete_repairs, delivered_service
-from core.observation import Observation, RelayView, readings
+from core.observation import Observation, RelayView, observation_digest, readings
 from core.rules import RoundDynamics, RoundInput, resolve_dynamics
 from core.state import Relay, Tuning, ZERO
 from utils.pp_errors import InvalidActionError, MatchStateError, StateInvariantError
@@ -92,6 +94,56 @@ def _options(view: RelayView, t: Tuning, round_no: int) -> tuple[Relay, ...]:
 
 
 def build_hypotheses(observation: Observation, *, max_hypotheses: int = 64,
+                     node_budget: int = 100000) -> Hypotheses:
+    """Preserve exhaustive results; diversify truncated public hypotheses.
+
+    The second pass is limited to the remaining search budget. Every sampled
+    state satisfies the same meter constraints; no probability is implied.
+    """
+    searched = _search_hypotheses(observation, max_hypotheses=max_hypotheses,
+                                 node_budget=node_budget)
+    remaining = node_budget - searched.examined
+    if searched.exhaustive or not searched.states or remaining <= 0:
+        return searched
+    t = observation.tuning
+    groups = []
+    for view in observation.relays:
+        by_key: dict[tuple[bool, int], list[Relay]] = {}
+        for relay in _options(view, t, observation.round):
+            by_key.setdefault((relay.compromised, relay.load), []).append(relay)
+        groups.append([by_key[k] for k in sorted(by_key)])
+    patterns = []
+    examined = searched.examined
+    for combo in islice(product(*groups), remaining):
+        examined += 1
+        reps = tuple(g[0] for g in combo)
+        if (sum(r.load for r in reps) == observation.assigned_meter
+                and delivered_service(reps, t, observation.round) == observation.delivered):
+            patterns.append(combo)
+    if not patterns:
+        return Hypotheses(searched.states, examined, False)
+    token = observation_digest(observation)
+
+    def pick(*parts, size: int) -> int:
+        key = "|".join(map(str, (token, *parts))).encode()
+        return int.from_bytes(sha256(key).digest()[:8], "big") % size
+
+    offset = pick("offset", size=len(patterns))
+    states: dict[tuple[Relay, ...], None] = {}
+    for i in range(max_hypotheses):
+        index = (offset + i * len(patterns) // max_hypotheses
+                 if len(patterns) > max_hypotheses else offset + i)
+        combo = patterns[index % len(patterns)]
+        states[tuple(g[pick(i, j, size=len(g))] for j, g in enumerate(combo))] = None
+    # Fill duplicate sample slots with already validated DFS results.
+    for state in searched.states:
+        if len(states) >= max_hypotheses:
+            break
+        states[state] = None
+    return Hypotheses(tuple(states), examined, False)
+
+
+def _search_hypotheses(observation: Observation, *, max_hypotheses: int = 64,
                      node_budget: int = 100000) -> Hypotheses:
     if observation.phase != "planning" or observation.outcome != "active":
         raise MatchStateError("Forecasting requires a planning observation.")

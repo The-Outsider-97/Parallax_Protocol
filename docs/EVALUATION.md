@@ -75,13 +75,20 @@ four single intents, deduplicated and sorted canonically. Each candidate uses
 horizon 2, at most 8 selected hypotheses and a 100,000-node search budget. It
 prefers fewer sampled collapses (including at the deadline), more sampled
 victories, lower worst sampled offline count and service shortfall, then
-greater sampled stability and lower weighted cost. This corrected ranking is
-reference-2; do not compare reference-1 results as if the policy were unchanged.
+greater sampled stability and lower weighted cost. The corrected ranking was introduced in reference-2. Reference-3 diversifies
+truncated forecast samples across feasible compromised/load patterns. Results
+from different policy versions must not be treated as identical policies.
 These priorities and budgets are reference-policy design choices, not
 calibrated game rewards. The ranges are not guaranteed global bounds or
 probability intervals. Budget exhaustion before finding a consistent hypothesis
 fails explicitly. No private state, future undisclosed event or oracle is used.
 The policy registry and policy version must be updated together when behavior changes.
+
+The forecast quality regression tests measure one-round empirical stability
+and offline-count coverage on the fixed Sector Kappa reference trajectories.
+The gate requires at least 90% observed coverage on that specific portfolio;
+it is not a calibrated confidence interval or generalization claim. A separate
+test checks deterministic diversity, public readings and aggregate consistency.
 
 ## Result contract
 
