@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from time import monotonic
 
+from applications.tools import errors, validation
+from controllers.protocol import MAX_FRAME, SLAI_REVISION, decode_frame, startup_response
 from controllers.transport import WorkerTransport
 
 
@@ -48,6 +51,46 @@ class WorkerTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.exchange(None, 3)
         self.assertIsNotNone(worker.process.poll())
+
+    def test_buffered_startup_error_survives_child_exit(self):
+        worker = self.child("print('startup failure', flush=True)")
+        worker.process.wait(timeout=5)
+        self.assertEqual(worker.exchange(None, 3), b"startup failure\n")
+        with self.assertRaises(OSError):
+            worker.exchange(b"request\n", 1)
+
+    def test_real_worker_missing_agent_dependency_fails_closed(self):
+        # Copy only the actual worker and shared IPC dependencies. The
+        # deliberately incomplete checkout contains no stand-in agent.
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            for relative in ("controllers/worker.py", "controllers/protocol.py",
+                             "utils/pp_helpers.py", "utils/pp_errors.py"):
+                target = stage / relative
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(root / relative, target)
+            for package in ("controllers", "utils", "applications", "applications/tools"):
+                target = stage / package
+                target.mkdir(exist_ok=True)
+                (target / "__init__.py").touch()
+            for module in (errors, validation):
+                source = Path(module.__file__)
+                shutil.copyfile(source, stage / "applications/tools" / source.name)
+            for mode in ("reasoning", "full"):
+                with self.subTest(mode=mode):
+                    worker = WorkerTransport(
+                        [sys.executable, "-I", "-u", str(stage / "controllers/worker.py"),
+                         str(stage), SLAI_REVISION], cwd=stage,
+                        env={**os.environ, "PARALLAX_WORKER_MODE": mode}, max_frame=MAX_FRAME)
+                    try:
+                        self.assertEqual(worker.process.wait(timeout=10), 1)
+                        reply = startup_response(decode_frame(worker.exchange(None, 3)), SLAI_REVISION, mode)
+                        self.assertEqual(reply["status"], "error")
+                        self.assertEqual(reply["error"], "dependency_missing")
+                    finally:
+                        worker.close()
+                    self.assertIn("ModuleNotFoundError", worker.diagnostic_tail())
 
     def test_timeout_reaps_hung_child(self):
         worker = self.child("import time; print('ready', flush=True); time.sleep(60)")

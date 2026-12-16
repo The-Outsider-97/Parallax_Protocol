@@ -48,7 +48,10 @@ class WorkerTransport:
         if not self._exchange_lock.acquire(blocking=False):
             raise RuntimeError("Concurrent worker exchange is prohibited.")
         try:
-            if self._closed or self.process.poll() is not None:
+            # Startup can fail after writing its structured response and exit
+            # before the host begins reading. Drain that buffered response;
+            # a new request to an already exited child is still prohibited.
+            if self._closed or (outgoing is not None and self.process.poll() is not None):
                 raise OSError("Worker is not running.")
             if outgoing is not None and (type(outgoing) is not bytes or
                     len(outgoing) > self.max_frame or not outgoing.endswith(b"\n")
