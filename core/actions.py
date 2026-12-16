@@ -47,7 +47,7 @@ def _action(value: Any) -> Action:
         if not {"kind"} <= set(value) <= {"kind", "target", "destination"}:
             raise InvalidActionError("Invalid action fields.")
         value = Action(value["kind"], value.get("target"), value.get("destination"))
-    if type(value) is not Action or type(value.kind) is not str:
+    if type(value) is not Action or type(value.kind) is not str or len(value.kind) > 64:
         raise InvalidActionError("Invalid action schema.")
     if any(v is not None and (type(v) is not str or not v or len(v) > 64)
            for v in (value.target, value.destination)):
@@ -56,6 +56,10 @@ def _action(value: Any) -> Action:
 
 
 def validate_batch(observation: Observation, actions: Any) -> LockedBatch:
+    return _validate_batch(observation, actions, observation_digest(observation))
+
+
+def _validate_batch(observation: Observation, actions: Any, token: str) -> LockedBatch:
     """Validate only against public data. Never consult authoritative hidden state.
 
     Reported load is a lower bound. Hidden headroom/source constraints are
@@ -120,7 +124,7 @@ def validate_batch(observation: Observation, actions: Any) -> LockedBatch:
         cost = cost.add(op.cost)
     if not observation.resources.covers(cost):
         raise ResourceConflictError("Resource budget exceeded.")
-    return LockedBatch(observation.round, observation_digest(observation), batch, cost)
+    return LockedBatch(observation.round, token, batch, cost)
 
 
 def legal_intents(observation: Observation) -> tuple[Action, ...]:
@@ -139,9 +143,10 @@ def legal_intents(observation: Observation) -> tuple[Action, ...]:
                 candidates.extend((Action(kind, e.a, e.b), Action(kind, e.b, e.a)))
         else:
             candidates.extend(Action(kind, r.id) for r in observation.relays)
+    token = observation_digest(observation)
     for action in candidates:
         try:
-            validate_batch(observation, (action,))
+            _validate_batch(observation, (action,), token)
         except (InvalidActionError, ResourceConflictError):
             continue
         result.append(action)
@@ -159,7 +164,7 @@ class BatchEffects:
 
 
 def apply_batch(relays: tuple[Relay, ...], trunks: tuple[Trunk, ...],
-                batch: LockedBatch, tuning: Tuning, round_no: int) -> BatchEffects:
+                actions: tuple[Action, ...], tuning: Tuning, round_no: int) -> BatchEffects:
     """Trusted resolver only. Derive deltas from a common snapshot.
 
     Newly activated quarantine and audit participate in combinations. Overhaul
@@ -168,7 +173,6 @@ def apply_batch(relays: tuple[Relay, ...], trunks: tuple[Trunk, ...],
     post-event, pre-overhaul trunk integrity; outgoing transfers do not create
     same-batch destination headroom.
     """
-    actions = batch.actions
     nodes = {r.id: r for r in relays}
     audits = {a.target for a in actions if a.kind == "audit"}
     contained = {a.target for a in actions if a.kind == "quarantine"}

@@ -9,7 +9,7 @@ from .economy import action_slots, leverage_income
 from .network import delivered_service
 from .state import (
     ActionResult, Event, EventResult, Faction, GameState, Reading, Resources,
-    RULES_VERSION, SCHEMA_VERSION, Tuning, Trunk, to_primitive,
+    RULES_VERSION, SCHEMA_VERSION, StartEffects, Tuning, Trunk, to_primitive,
 )
 
 
@@ -31,6 +31,7 @@ class RelayView:
 @dataclass(frozen=True)
 class Review:
     round: int
+    start_effects: StartEffects
     actions: tuple[ActionResult, ...]
     events: tuple[EventResult, ...]
     cost: Resources
@@ -74,6 +75,7 @@ class Observation:
     discrepancy: int
     estimated_stability: int
     reserve_due: int | None
+    start_effects: StartEffects
     events: tuple[Event, ...]  # disclosed only; never full private schedule
     history: tuple[Review, ...]
 
@@ -120,7 +122,7 @@ def observe(state: GameState) -> Observation:
         "offline" if r.offline else "degrading" if v.strain >= t.degrading_at else "stable",
         r.repair_due, r.audit_until, r.quarantine_until,
     ) for r, v in zip(state.relays, visible))
-    history = tuple(Review(h.round, h.actions, h.events, h.cost, h.income,
+    history = tuple(Review(h.round, h.start_effects, h.actions, h.events, h.cost, h.income,
                            h.delivered, h.demand, h.offline, h.readings, h.discrepancy,
                            h.resources, h.faction_trust) for h in state.history)
     return Observation(
@@ -131,7 +133,7 @@ def observe(state: GameState) -> Observation:
         leverage_income(state.factions), sum(r.load for r in state.relays),
         delivered_service(state.relays, t, state.round), s.demand[max(0, state.round - 1)],
         state.unserved, state.shed, discrepancy(state.relays, visible),
-        estimated_stability(visible), state.reserve_due, disclosed_events(state), history,
+        estimated_stability(visible), state.reserve_due, state.start_effects, disclosed_events(state), history,
     )
 
 

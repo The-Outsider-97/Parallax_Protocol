@@ -213,8 +213,18 @@ class Reading:
 
 
 @dataclass(frozen=True)
+class StartEffects:
+    reserve_credited: int
+    recovered: tuple[tuple[str, int], ...]
+
+
+NO_START_EFFECTS = StartEffects(0, ())
+
+
+@dataclass(frozen=True)
 class RoundRecord:
     round: int
+    start_effects: StartEffects
     actions: tuple[ActionResult, ...]
     events: tuple[EventResult, ...]
     cost: Resources
@@ -245,6 +255,7 @@ class GameState:
     added: int
     withdrawn: int
     reserve_due: int | None
+    start_effects: StartEffects
     gross_spent: Resources
     streak: int
     longest_streak: int
@@ -344,6 +355,13 @@ def assert_invariants(state: GameState) -> None:
     _require(type(state.ever_offline) is bool and type(state.ever_shortfall) is bool, "Invalid objective flags.")
     _require(state.cumulative_service == sum(min(h.delivered, h.demand) for h in state.history),
              "Cumulative service mismatch.")
+    totals = ZERO
+    for h in state.history:
+        totals = totals.add(h.cost)
+    _require(totals == state.gross_spent, "Gross expenditure mismatch.")
+    _require(_integer(state.start_effects.reserve_credited, 0, t.reserve_energy)
+             and all(rid in {r.id for r in state.relays} and _integer(amount, 0, t.repair_load)
+                     for rid, amount in state.start_effects.recovered), "Invalid start effects.")
     expected_events = tuple(sorted(e.id for e in s.events if e.round <= state.last_completed))
     actual_events = tuple(sorted(e.id for h in state.history for e in h.events))
     _require(actual_events == expected_events, "Event execution mismatch.")

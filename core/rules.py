@@ -6,7 +6,7 @@ numbers, wall time, external inference, filesystem I/O or mutable global state.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from collections import defaultdict
 from typing import Any
 
@@ -18,7 +18,9 @@ from .factions import update_factions
 from .network import complete_repairs, delivered_service, propagate
 from .observation import observe, readings, discrepancy, estimated_stability
 from .state import (
-    EventResult, GameState, RoundRecord, Scenario, ZERO, assert_invariants,
+    Action, ActionResult, Event, EventResult, Faction, GameState, Reading, Relay,
+    Resources, RoundRecord, Scenario, StartEffects, Trunk, Tuning, ZERO,
+    NO_START_EFFECTS, assert_invariants,
     average_trust, scenario_digest, state_digest, true_stability,
 )
 
@@ -29,7 +31,7 @@ def new_game(scenario: Scenario) -> GameState:
         scenario=scenario, round=0, last_completed=0, phase="review", outcome="active",
         relays=scenario.relays, trunks=scenario.trunks, factions=scenario.factions,
         resources=scenario.resources, unserved=scenario.initial_unserved,
-        shed=0, added=0, withdrawn=0, reserve_due=None, gross_spent=ZERO,
+        shed=0, added=0, withdrawn=0, reserve_due=None, start_effects=NO_START_EFFECTS, gross_spent=ZERO,
         streak=0, longest_streak=0, ever_offline=any(r.offline for r in scenario.relays),
         ever_shortfall=False, cumulative_service=0, history=(),
     )
@@ -48,8 +50,11 @@ def begin_round(state: GameState) -> GameState:
     t = state.scenario.tuning
     relays, unserved = complete_repairs(state.relays, t, round_no, state.unserved)
     resources = reserve_income(state.resources, t) if state.reserve_due == round_no else state.resources
+    start_effects = StartEffects(resources.energy - state.resources.energy,
+                                tuple((new.id, new.load) for old, new in zip(state.relays, relays)
+                                      if old.repair_due == round_no))
     prepared = replace(state, round=round_no, phase="planning", relays=relays, unserved=unserved,
-                       resources=resources, reserve_due=None)
+                       resources=resources, reserve_due=None, start_effects=start_effects)
     assert_invariants(prepared)
     return prepared
 
@@ -60,7 +65,49 @@ def commit_batch(state: GameState, actions: Any) -> LockedBatch:
     return validate_batch(observe(state), actions)
 
 
-def _apply_events_before_actions(state: GameState):
+@dataclass(frozen=True)
+class RoundInput:
+    """Trusted kernel inputs, or an explicitly constructed hypothetical state.
+
+    No mission history, initial hidden scenario or controller privilege is
+    required. Both authoritative resolution and forecasting call this kernel.
+    """
+    round: int
+    rounds: int
+    collapse_offline: int
+    demand: int
+    tuning: Tuning
+    relays: tuple[Relay, ...]
+    trunks: tuple[Trunk, ...]
+    factions: tuple[Faction, ...]
+    resources: Resources
+    unserved: int
+    events: tuple[Event, ...]
+
+
+@dataclass(frozen=True)
+class RoundDynamics:
+    relays: tuple[Relay, ...]
+    trunks: tuple[Trunk, ...]
+    factions: tuple[Faction, ...]
+    resources: Resources
+    income: Resources
+    unserved: int
+    added: int
+    withdrawn: int
+    shed: int
+    reserve_due: int | None
+    actions: tuple[ActionResult, ...]
+    events: tuple[EventResult, ...]
+    delivered: int
+    offline: int
+    stability: int
+    readings: tuple[Reading, ...]
+    discrepancy: int
+    outcome: str
+
+
+def _apply_events_before_actions(snapshot: RoundInput):
     """Trunk events execute before interventions; workload events adjust pool.
 
     Trunk deltas for the same edge aggregate and clamp once. Workload arrivals
@@ -68,11 +115,11 @@ def _apply_events_before_actions(state: GameState):
     the available pool in stable event-ID order. They never remove assigned
     workload implicitly. A strain event is handled after action deltas.
     """
-    due = tuple(e for e in state.scenario.events if e.round == state.round)
+    due = tuple(sorted((e for e in snapshot.events if e.round == snapshot.round), key=lambda e: e.id))
     edge_delta = defaultdict(int)
     event_results = {}
     added = withdrawn = 0
-    unserved = state.unserved
+    unserved = snapshot.unserved
     for e in due:
         if e.kind == "trunk":
             edge_delta[canonical_edge(e.target, e.destination)] += e.amount
@@ -88,41 +135,35 @@ def _apply_events_before_actions(state: GameState):
             unserved -= taken
             event_results[e.id] = EventResult(e.id, -taken)
     trunks = tuple(replace(e, integrity=clamp_int(e.integrity + edge_delta[e.key], 0, 100))
-                   for e in state.trunks)
+                   for e in snapshot.trunks)
     return due, trunks, unserved, added, withdrawn, event_results
 
 
-def _outcome(state: GameState, stability: int, offline: int, factions, delivered: int, demand: int) -> str:
-    t = state.scenario.tuning
-    if stability <= 0 or offline >= state.scenario.collapse_offline or all(
+def _outcome(snapshot: RoundInput, stability: int, offline: int, factions,
+             delivered: int) -> str:
+    t = snapshot.tuning
+    if stability <= 0 or offline >= snapshot.collapse_offline or all(
         f.trust <= t.hostile_trust for f in factions
     ):
         return "collapse"
-    if state.round < state.scenario.rounds:
+    if snapshot.round < snapshot.rounds:
         return "active"
-    if (stability >= t.victory_stability and offline == 0 and delivered >= demand
+    if (stability >= t.victory_stability and offline == 0 and delivered >= snapshot.demand
             and all(f.trust > t.hostile_trust for f in factions)):
         return "victory"
     return "complete"
 
 
-def resolve_round(state: GameState, batch: LockedBatch) -> GameState:
-    """Atomically resolve one locked batch, returning a fresh review/terminal state.
+def resolve_dynamics(snapshot: RoundInput, actions: tuple[Action, ...], cost: Resources) -> RoundDynamics:
+    """Shared transition kernel for already validated intents.
 
-    Invalid or stale batches raise before mutation. The host must persist a
-    single accepted successor and enforce match/participant identity and
-    idempotency; a pure function cannot prevent a caller retaining old states.
+    Never use this as a public validation bypass. Actual missions enter via
+    resolve_round; a forecast validates its first batch against observations
+    and supplies a selected feasible hypothetical state, not the real state.
     """
-    assert_invariants(state)
-    if state.phase != "planning" or type(batch) is not LockedBatch:
-        raise MatchStateError("A planning snapshot and locked batch are required.")
-    expected = commit_batch(state, batch.actions)
-    if batch != expected:
-        raise MatchStateError("Locked batch does not match the planning snapshot.")
-    t, round_no = state.scenario.tuning, state.round
-    demand = state.scenario.demand[round_no - 1]
-    due, trunks, unserved, added, withdrawn, event_results = _apply_events_before_actions(state)
-    effects = apply_batch(state.relays, trunks, batch, t, round_no)
+    t, round_no = snapshot.tuning, snapshot.round
+    due, trunks, unserved, added, withdrawn, event_results = _apply_events_before_actions(snapshot)
+    effects = apply_batch(snapshot.relays, trunks, actions, t, round_no)
     strain_delta = defaultdict(int)
     for event in due:
         if event.kind == "strain":
@@ -138,25 +179,55 @@ def resolve_round(state: GameState, batch: LockedBatch) -> GameState:
     visible = readings(relays, t, round_no)
     gap = discrepancy(relays, visible)
     factions = update_factions(
-        state.factions, t, batch.actions, estimated_stability=estimated_stability(visible),
-        offline=off, delivered=delivered, demand=demand, discrepancy=gap, audited=effects.audited,
+        snapshot.factions, t, actions, estimated_stability=estimated_stability(visible),
+        offline=off, delivered=delivered, demand=snapshot.demand, discrepancy=gap, audited=effects.audited,
     )
-    resources, actual_income = regenerate(state.resources.subtract(batch.cost), t, factions)
-    outcome = _outcome(state, stable, off, factions, delivered, demand)
-    streak = state.streak + 1 if stable >= t.streak_stability else 0
-    record = RoundRecord(round_no, effects.results, tuple(event_results[e.id] for e in due),
-                         batch.cost, actual_income, delivered, demand, stable, off, visible,
-                         gap, resources, tuple((f.id, f.trust) for f in factions))
+    resources, actual_income = regenerate(snapshot.resources.subtract(cost), t, factions)
+    outcome = _outcome(snapshot, stable, off, factions, delivered)
+    before = sum(r.load for r in snapshot.relays) + snapshot.unserved
+    after = sum(r.load for r in relays) + unserved + effects.shed
+    if after != before + added - withdrawn:
+        raise StateInvariantError("Round dynamics violates workload conservation.")
+    return RoundDynamics(relays, effects.trunks, factions, resources, actual_income,
+                         unserved, added, withdrawn, effects.shed, effects.reserve_due,
+                         effects.results, tuple(event_results[e.id] for e in due),
+                         delivered, off, stable, visible, gap, outcome)
+
+
+def resolve_round(state: GameState, batch: LockedBatch) -> GameState:
+    """Atomically resolve one locked batch, returning a fresh review/terminal state.
+
+    Invalid or stale batches raise before mutation. The host must persist a
+    single accepted successor and enforce match/participant identity and
+    idempotency; a pure function cannot prevent a caller retaining old states.
+    """
+    assert_invariants(state)
+    if state.phase != "planning" or type(batch) is not LockedBatch:
+        raise MatchStateError("A planning snapshot and locked batch are required.")
+    expected = commit_batch(state, batch.actions)
+    if batch != expected:
+        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    s, round_no = state.scenario, state.round
+    t = s.tuning
+    demand = s.demand[round_no - 1]
+    snapshot = RoundInput(round_no, s.rounds, s.collapse_offline, demand, t,
+                          state.relays, state.trunks, state.factions, state.resources,
+                          state.unserved, s.events)
+    d = resolve_dynamics(snapshot, batch.actions, batch.cost)
+    streak = state.streak + 1 if d.stability >= t.streak_stability else 0
+    record = RoundRecord(round_no, state.start_effects, d.actions, d.events,
+                         batch.cost, d.income, d.delivered, demand, d.stability, d.offline, d.readings,
+                         d.discrepancy, d.resources, tuple((f.id, f.trust) for f in d.factions))
     result = replace(
-        state, last_completed=round_no, phase="review" if outcome == "active" else "terminal",
-        outcome=outcome, relays=relays, trunks=effects.trunks, factions=factions,
-        resources=resources, unserved=unserved, shed=state.shed + effects.shed,
-        added=state.added + added, withdrawn=state.withdrawn + withdrawn,
-        reserve_due=effects.reserve_due, gross_spent=state.gross_spent.add(batch.cost),
+        state, last_completed=round_no, phase="review" if d.outcome == "active" else "terminal",
+        outcome=d.outcome, relays=d.relays, trunks=d.trunks, factions=d.factions,
+        resources=d.resources, unserved=d.unserved, shed=state.shed + d.shed,
+        added=state.added + d.added, withdrawn=state.withdrawn + d.withdrawn,
+        reserve_due=d.reserve_due, gross_spent=state.gross_spent.add(batch.cost),
         streak=streak, longest_streak=max(state.longest_streak, streak),
-        ever_offline=state.ever_offline or off > 0,
-        ever_shortfall=state.ever_shortfall or delivered < demand,
-        cumulative_service=state.cumulative_service + min(delivered, demand),
+        ever_offline=state.ever_offline or d.offline > 0,
+        ever_shortfall=state.ever_shortfall or d.delivered < demand,
+        cumulative_service=state.cumulative_service + min(d.delivered, demand),
         history=state.history + (record,),
     )
     assert_invariants(result)
