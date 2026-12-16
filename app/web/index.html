@@ -31,6 +31,10 @@
   <section id="mission" hidden aria-labelledby="mission-title">
     <div class="toolbar"><button id="home-button" type="button">Mission list</button><h2 id="mission-title"></h2><button id="sync" type="button">Reload mission</button></div>
     <div id="metrics" class="metrics"></div>
+    <section aria-labelledby="goals-title"><h3 id="goals-title">Mission victory conditions</h3>
+      <p>All four conditions must be met at the mission deadline without an earlier collapse. Readings are estimates, not verified outcomes.</p>
+      <ul id="goals"></ul><p id="recovery-warning" role="status" hidden></p>
+    </section>
     <div class="workspace">
       <div>
         <section aria-labelledby="network-title"><h3 id="network-title">Relay network</h3>
@@ -45,6 +49,7 @@
         <section aria-labelledby="plan-title"><h3 id="plan-title">Action plan</h3>
           <p id="phase"></p>
           <label for="operation">Legal single-operation intent</label><select id="operation"></select>
+          <p id="operation-help"></p>
           <div class="toolbar"><button id="add" type="button">Add operation</button><button id="clear" type="button">Clear draft</button></div>
           <ol id="draft"></ol><p id="budget"></p>
           <div class="toolbar"><button id="forecast" type="button">Forecast draft</button><button id="commit" type="button">Commit batch</button></div>
