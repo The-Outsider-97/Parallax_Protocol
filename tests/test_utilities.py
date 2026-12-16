@@ -69,11 +69,11 @@ class HelperTests(unittest.TestCase):
 
 
     def test_json_unicode_and_nesting_boundaries(self):
-        for raw in (b'{"value":"\ud800"}', b'{"\udfff":0}',
-                    b'{"value":["\ud800"]}', b'{"x":"\xff"}'):
+        for raw in (br'{"value":"\ud800"}', br'{"\udfff":0}',
+                    br'{"value":["\ud800"]}', b'{"x":"\xff"}'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode_json(raw)
-        self.assertEqual(decode_json(b'{"x":"\ud83d\ude80"}'), {"x": "\U0001f680"})
+        self.assertEqual(decode_json(br'{"x":"\ud83d\ude80"}'), {"x": "\U0001f680"})
         self.assertEqual(decode_json(b'{"x":0.5}'), {"x": 0.5})
         self.assertEqual(decode_json(b'{"x":9007199254740992}'), {"x": MAX_SAFE_INTEGER + 1})
         for raw in (b'{"x":0.5}', b'{"x":9007199254740992}'):
@@ -142,6 +142,12 @@ class ModelTests(unittest.TestCase):
     def write_manifest(self, entries):
         self.manifest.write_text(json.dumps({"schema_version": 1, "models": entries}), encoding="utf-8")
 
+    def test_shipped_manifest_is_valid_empty_inventory(self):
+        registry = ModelRegistry()
+        self.assertEqual(registry.list_models(), ())
+        with self.assertRaises(ModelNotFoundError):
+            registry.get("unregistered-policy", "1")
+
     def test_exact_verified_bytes_and_frozen_manifest(self):
         self.write_manifest([self.spec])
         registry = ModelRegistry(self.manifest)
@@ -193,7 +199,7 @@ class ModelTests(unittest.TestCase):
             ModelRegistry(self.manifest)
         self.write_manifest([])
         self.assertEqual(ModelRegistry(self.manifest).list_models(), ())
-        for raw in (b"[]", b'{"a":1,"a":2}', b'{"a":1e999}', b'{"a":"\ud800"}',
+        for raw in (b"[]", b'{"a":1,"a":2}', b'{"a":1e999}', br'{"a":"\ud800"}',
                     b'{"a":' + b"[" * MAX_CANONICAL_DEPTH + b"0" + b"]" * MAX_CANONICAL_DEPTH + b"}"):
             self.artifact.write_bytes(raw)
             spec = {**self.spec, "sha256": hashlib.sha256(raw).hexdigest(),
