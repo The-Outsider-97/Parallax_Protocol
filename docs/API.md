@@ -29,7 +29,7 @@ Normal JSON response: `{"ok":true,"data":...}`. Errors use the shared `{"ok":fal
 | GET | /scenarios | Public IDs, titles, rounds and graph sizes only |
 | GET | /matches | offset (default 0), limit (default 25, max 100); public summaries |
 | POST | /matches | request_id, scenario_id; 201 mutation receipt |
-| GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token and legal actions |
+| GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token, legal actions and owner's committed_actions |
 | POST | /matches/{match_id}/commit | request_id, revision, observation_token, actions; immutable commitment |
 | POST | /matches/{match_id}/resolve | request_id, revision; apply the locked batch once |
 | POST | /matches/{match_id}/advance | request_id, revision; prepare next planning round |
@@ -59,7 +59,7 @@ Every successful mutation returns a small stable receipt:
 
 IDs are illustrative, not actual saved missions. Generate a fresh request_id per distinct operation. Retry an uncertain operation using the **same request_id and exact payload**, including the original revision/token. JSON object key order is irrelevant; array order is significant for request identity even though authoritative action resolution canonicalizes order. A successful retry returns its original receipt, not a new mutation or necessarily the latest view. A key reused for a different command returns 409. Failed validation or a rolled-back transaction writes no successful receipt.
 
-Always GET the current mission after a receipt to obtain a new planning token and revision. Create starts at revision 0; commit, resolve and advance each increment revision. A review is not the next planning round. An empty actions array is a committed pass. Resolve requires a prior lock; advance requires a nonterminal review. Do not retry by creating a new request ID unless you intend a new command.
+Always GET the current mission after a receipt to obtain a new planning token and revision. Create starts at revision 0; commit, resolve and advance each increment revision. A review is not the next planning round. An empty actions array is a committed pass. The authenticated owner's `committed_actions` field is `null` when unlocked, `[]` for a committed pass, or the canonical locked action array for a nonempty commitment. It survives restart and is absent from the controller-facing Observation; future competitive endpoints must not expose it to other participants. Resolve requires a prior lock; advance requires a nonterminal review. Do not retry by creating a new request ID unless you intend a new command.
 
 Deletion requires explicit confirmation, current revision and no unresolved commitment. It removes the mission record; a minimal historical command receipt remains so retries cannot recreate or reapply an old operation. There is no automatic expiration of receipts in v1. Deletion is not a secure erase of SQLite free pages, WAL, backups or exported files.
 
