@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; successful runtime/browser qualification, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. Review-stage changes require fresh qualification; Windows human playtesting, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md) · [Verification register](docs/VERIFICATION.md).
 
@@ -865,7 +865,7 @@ Open [http://127.0.0.1:8000/src/client/index.html](http://127.0.0.1:8000/src/cli
 
 ### 19.1 Python engine development
 
-Use Python 3.10+ and an importable compatible SLAI checkout with its declared dependencies (including PyYAML) installed according to that checkout's instructions. For example, with Parallax as the working directory, add the SLAI repository root to the Python module search path before importing `utils`:
+Use Python 3.11 or 3.12 and an importable compatible SLAI checkout with its declared dependencies installed according to that checkout's instructions. Install Parallax's pinned runtime dependency with `python -m pip install -r requirements.txt`; browser-test dependencies are in `requirements-dev.txt`. For example, with Parallax as the working directory, add the SLAI repository root to the Python module search path before importing `utils`:
 
 ```bash
 # POSIX shell; replace the example path with the actual SLAI checkout.
@@ -915,7 +915,7 @@ python -m app --check
 python -m app --port 0
 ```
 
-The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its authenticated landing page is the initial authoritative Solo graphical client. It supports saved missions, topology, draft operations, forecasting, commitment, resolution, recovery and terminal debrief; browser acceptance and human playtesting remain outstanding.
+The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its authenticated landing page is the initial authoritative Solo graphical client. It supports saved missions, topology, draft operations, forecasting, commitment, resolution, recovery and terminal debrief; independent Linux browser acceptance was reported for the reviewed baseline; acceptance of subsequent changes and Windows human playtesting remain outstanding.
 
 See [docs/API.md](docs/API.md) for all endpoints, commands, idempotency, privacy, restart recovery and security boundaries. The legacy prototype is not served by the authoritative application. No raw private replay or debrief can be downloaded during an active mission.
 
