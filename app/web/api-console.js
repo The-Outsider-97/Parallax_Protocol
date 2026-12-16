@@ -174,8 +174,13 @@ function renderDraft() {
     list.append(item);
   }
   if (!list.children.length) list.append(el("li",view.committed ? "Committed pass" : "Empty batch"));
-  $("budget").textContent = (actions || []).length + " / " + view.observation.slots + " action slots" +
-    (view.committed ? " · locked" : " · server validates total cost");
+  const cost = {energy:0,bandwidth:0,credits:0};
+  for (const a of actions || []) for (const name of Object.keys(cost)) cost[name] += view.operation_costs[a.kind][name];
+  const remaining = view.observation.resources;
+  const affordable = Object.keys(cost).every(name => cost[name] <= remaining[name]);
+  $("budget").textContent = (actions || []).length + " / " + view.observation.slots + " action slots · cost E/B/C " +
+    Object.values(cost).join(" / ") + (view.committed ? " · locked" : affordable ? " · within visible resources" : " · exceeds visible resources");
+  // The host still validates simultaneous conflicts and all combined legality.
 }
 function render() {
   const o = view.observation;
@@ -191,7 +196,11 @@ function render() {
   if (!o.events.length) $("events").append(el("li","No disclosed events."));
   $("factions").replaceChildren(...o.factions.map(f=>el("p",f.id+" · trust "+f.trust+"% · leverage threshold "+f.leverage_threshold+"%")));
   $("operation").replaceChildren();
-  for (const [i,a] of view.legal_actions.entries()) {const option=el("option",label(a));option.value=String(i);$("operation").append(option);}
+  for (const [i,a] of view.legal_actions.entries()) {
+    const c=view.operation_costs[a.kind];
+    const option=el("option",label(a)+" · E/B/C "+[c.energy,c.bandwidth,c.credits].join("/"));
+    option.value=String(i);$("operation").append(option);
+  }
   renderDraft(); invalidateProjection();
   const h = o.history.at(-1);
   $("review").replaceChildren();
@@ -249,6 +258,9 @@ async function sendPending() {
   save(ACTIVE,receipt.deleted?null:receipt.match_id);
   save(PENDING,null);pending=null;
   save(DRAFT,null);
+  // Never leave an old revision actionable after a confirmed mutation,
+  // even when the subsequent GET fails.
+  view=null;draft=[];$("mission").hidden=true;$("home").hidden=false;
   if(receipt.deleted) await showHome();
   else await openMission(receipt.match_id);
 }
@@ -260,7 +272,10 @@ async function mutate(path,method,payload) {
 function current(operation) { return missionPath(view.match_id)+"/"+operation; }
 function planning() { return view && !view.committed && view.observation.phase==="planning"; }
 
-$("refresh").addEventListener("click",()=>run(refresh));
+$("refresh").addEventListener("click",()=>run(async()=>{
+  await refresh();
+  if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
+}));
 $("retry").addEventListener("click",()=>run(sendPending));
 $("create-form").addEventListener("submit",e=>{e.preventDefault();run(()=>mutate("/matches","POST",{scenario_id:$("scenario").value}));});
 $("prev").addEventListener("click",()=>run(async()=>{offset=Math.max(0,offset-PAGE);await listMatches();}));
