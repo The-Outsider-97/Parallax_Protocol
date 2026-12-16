@@ -717,7 +717,7 @@ Illustrative schema only (a valid empty inventory; not a trained model):
 {"schema_version": 1, "models": []}
 ```
 
-An actual entry must have all seven fields: `id`, `version`, `format` (json, safetensors or onnx), `path`, `sha256`, `size_bytes`, `contract`. Model identities and contracts are portable non-empty tokens, paths must stay inside the manifest directory, and exact versions are required. No implicit latest-model selection, remote fetching, pickle/joblib loading, arbitrary import, automatic inference or silent fallback is performed. Binary formats are integrity-checked opaque bytes; an explicitly approved controller backend must validate and interpret them. JSON data is strictly decoded and must have an object root; controller-level schema checks are still required.
+An actual entry must have all seven fields: `id`, `version`, `format` (json, safetensors or onnx), `path`, `sha256`, `size_bytes`, `contract`. Model identities and contracts are portable non-empty tokens, paths must stay inside the manifest directory, and exact versions are required. No implicit latest-model selection, remote fetching, pickle/joblib loading, arbitrary import, automatic inference or silent fallback is performed. Binary formats are integrity-checked opaque bytes; an explicitly approved controller backend must validate and interpret them. For JSON artifacts, call `VerifiedModel.json_data()` to strictly decode the data and require an object root; controller-level schema checks are still required. `load()` establishes byte integrity, not backend or policy-schema validity.
 
 A registry freezes the manifest and supplies immutable verified artifact bytes. SHA-256 verifies consistency with trusted metadata, not the authenticity of metadata; the release manifest and its directory must be protected from untrusted writers. Record manifest and artifact digests in authorized evaluation/replay provenance. Defaults bound the manifest to 1 MiB and artifacts to 64 MiB (caller-configurable artifact limit). A missing or malformed manifest fails explicitly; no pretend default model.
 
@@ -856,7 +856,7 @@ python -m unittest discover -s tests -p 'test_*.py'
 
 ```powershell
 # PowerShell; replace the example path with the actual SLAI checkout.
-$env:PYTHONPATH = "G:\\GAIA\\AI\\SLAI;$env:PYTHONPATH"
+$env:PYTHONPATH = "C:\path\to\SLAI;$env:PYTHONPATH"
 python -m unittest discover -s tests -p 'test_*.py'
 ```
 

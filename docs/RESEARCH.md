@@ -106,7 +106,7 @@ Silver, D., & Veness, J. (2010). Monte-Carlo planning in large POMDPs. NeurIPS 2
 
 Zlotkin, G., & Rosenschein, J. S. (1996). Mechanisms for automated negotiation in state oriented domains. JAIR, 5, 163–238.
 
-[Published reference](https://www.jair.org/index.php/jair/article/download/10175/24141) · [Repository PDF](./Mechanisms%20for%20Automated%20Negotiation%20in%20State%20Oriented%20Domains.pdf)
+[Published reference](https://doi.org/10.1613/jair.72) · [Repository PDF](./Mechanisms%20for%20Automated%20Negotiation%20in%20State%20Oriented%20Domains.pdf)
 
 **Research contribution:** Negotiation mechanisms can enable partial cooperation under divergent goals and incomplete information.
 
@@ -136,7 +136,7 @@ Andersen, E., et al. (2012). The impact of tutorials on games of varying complex
 
 Jaffe, A., et al. (2012). Evaluating competitive game balance with restricted play. AAAI AIIDE.
 
-[Published reference](https://ocs.aaai.org/ocs/index.php/AIIDE/AIIDE12/paper/view/5470) · [Repository PDF](./Evaluating%20Competitive%20Game%20Balance%20with%20Restricted%20Play.pdf)
+[Published reference](https://doi.org/10.1609/aiide.v8i1.12513) · [Repository PDF](./Evaluating%20Competitive%20Game%20Balance%20with%20Restricted%20Play.pdf)
 
 **Research contribution:** Restricted artificial policies offer a method for analyzing strategic options and competitive balance.
 
@@ -146,7 +146,7 @@ Jaffe, A., et al. (2012). Evaluating competitive game balance with restricted pl
 
 Sterman, J. D. (1989). Modeling managerial behavior: Misperceptions of feedback in a dynamic decision making experiment. Management Science, 35(3), 321–339.
 
-[Published reference](https://doi.org/10.1287/mnsc.35.3.321) · No local PDF in the current inventory.
+[Published reference](https://doi.org/10.1287/mnsc.35.3.321) · [External university-hosted PDF](https://www.cs.toronto.edu/~sme/SystemsThinking/Readings2/Sterman1989.pdf) (not in repository).
 
 **Research contribution:** Experimental work examines errors in understanding delayed feedback and dynamic systems.
 
@@ -186,7 +186,7 @@ Cobbe, K., Klimov, O., Hesse, C., Kim, T., & Schulman, J. (2019). Quantifying ge
 
 Togelius, J., Yannakakis, G. N., Stanley, K. O., & Browne, C. (2011). Search-based procedural content generation: A taxonomy and survey. IEEE TCIAIG, 3(3), 172–186.
 
-[Published reference](https://doi.org/10.1109/TCIAIG.2011.2148116) · No local PDF in the current inventory.
+[Published reference](https://doi.org/10.1109/TCIAIG.2011.2148116) · [External university-hosted PDF](https://course.ccs.neu.edu/cs5150f13/readings/togelius_sbpcg.pdf) (not in repository).
 
 **Research contribution:** Search-based generation evaluates candidate game content against design criteria.
 

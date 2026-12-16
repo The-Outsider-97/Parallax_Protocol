@@ -70,7 +70,7 @@ class VerifiedModel:
             raise ModelCompatibilityError("The selected artifact is not a JSON model.")
         try:
             value = decode_json(self.data)
-        except (ValueError, RecursionError, UnicodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise ModelIntegrityError("Invalid JSON model artifact.") from exc
         if not isinstance(value, dict):
             raise ModelIntegrityError("JSON model must contain an object.")
@@ -139,7 +139,7 @@ class ModelRegistry:
             if len(raw) > MAX_MANIFEST_BYTES:
                 raise ModelManifestError("Model manifest exceeds its size limit.")
             document = decode_json(raw)
-        except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise ModelManifestError("Unable to read a valid local model manifest.") from exc
 
         if (

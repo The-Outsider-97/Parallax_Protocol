@@ -166,6 +166,25 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ModelManifestError):
             ModelRegistry(self.manifest, max_model_bytes=1)
 
+    def test_missing_empty_and_invalid_json_artifact(self):
+        with self.assertRaises(ModelManifestError):
+            ModelRegistry(self.manifest)
+        self.manifest.write_bytes(b"")
+        with self.assertRaises(ModelManifestError):
+            ModelRegistry(self.manifest)
+        self.write_manifest([])
+        self.assertEqual(ModelRegistry(self.manifest).list_models(), ())
+        for raw in (b"[]", b'{"a":1,"a":2}', b'{"a":1e999}'):
+            self.artifact.write_bytes(raw)
+            spec = {**self.spec, "sha256": hashlib.sha256(raw).hexdigest(),
+                    "size_bytes": len(raw)}
+            self.write_manifest([spec])
+            loaded = ModelRegistry(self.manifest).load(
+                "policy", "1.0", expected_contract="pp-test-v1"
+            )
+            with self.subTest(raw=raw), self.assertRaises(ModelIntegrityError):
+                loaded.json_data()
+
     def test_symlink_escape(self):
         with tempfile.TemporaryDirectory() as outside:
             external = Path(outside) / "policy.json"
