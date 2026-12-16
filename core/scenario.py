@@ -12,7 +12,7 @@ from typing import Any, Mapping
 
 from utils.config_loader import load_global_config
 from utils.pp_errors import ConfigurationError, ScenarioValidationError
-from utils.pp_helpers import canonical_edge
+from utils.pp_helpers import canonical_edge, is_utf8_text
 
 from .state import (
     FACTION_IDS, RESOURCE_NAMES, RULES_VERSION, SCHEMA_VERSION,
@@ -46,7 +46,7 @@ def _id(value: Any, label: str) -> str:
 
 
 def _text(value: Any, label: str, limit: int = 500) -> str:
-    _check(type(value) is str and 0 < len(value) <= limit and value.strip() == value,
+    _check(is_utf8_text(value) and 0 < len(value) <= limit and value.strip() == value,
            f"Invalid {label}.")
     return value
 

@@ -10,18 +10,19 @@ import itertools
 import unittest
 from dataclasses import replace
 
-from core.actions import apply_batch, validate_batch
-from core.network import delivered_service
+from core.actions import apply_batch, operations, validate_batch
+from core.network import complete_repairs, delivered_service
+from core.economy import reserve_income
 from core.observation import observation_digest
 from core.rules import (
     begin_round, commit_batch, compare_missions, legal_intents, new_game,
-    objectives, observe, ranking_key, resolve_round, step,
+    objectives, observe, ranking_key, resolve_round, step, RoundInput, resolve_dynamics,
 )
 from core.scenario import load_scenario, load_scenarios, parse_scenario, parse_tuning
 from core.state import (
     Action, Event, Resources, ZERO, assert_invariants, state_digest, to_primitive, true_stability,
 )
-from services.forecast import build_hypotheses, forecast
+from services.forecast import ForecastPoint, build_hypotheses, forecast
 from services.match import MissionSession
 from services.replay import build_debrief, build_replay, restore_replay
 from utils.config_loader import load_global_config
@@ -89,6 +90,17 @@ class ScenarioTests(EngineFixture):
             with self.subTest(delta=delta), self.assertRaises(ScenarioValidationError):
                 parse_scenario({**original, **delta}, self.scenario.tuning)
 
+    def test_scenario_rejects_non_unicode_scalar_text(self):
+        raw = load_global_config()["scenarios"][0]
+        for patch in (
+            {"title": "Invalid \ud800"},
+            {"events": [{**raw["events"][0], "text": "Invalid \udfff"}, *raw["events"][1:]]},
+        ):
+            with self.subTest(patch=patch), self.assertRaises(ScenarioValidationError):
+                parse_scenario({**raw, **patch}, self.scenario.tuning)
+        valid = parse_scenario({**raw, "title": "Kappa \U0001f680"}, self.scenario.tuning)
+        self.assertEqual(valid.title, "Kappa \U0001f680")
+
     def test_canonical_scenario_order(self):
         raw = load_global_config()["scenarios"][0]
         reordered = {**raw, **{k: list(reversed(raw[k])) for k in ("relays", "trunks", "factions", "events")}}
@@ -120,6 +132,34 @@ class BatchTests(EngineFixture):
         with self.assertRaises(ResourceConflictError):
             commit_batch(s, [Action("stabilize", r) for r in ("A2", "B1", "C4", "D3")])
         self.assertEqual(state_digest(s), token)
+
+    def test_legal_intents_match_single_action_validation(self):
+        s = self.fresh()
+        # Exercise independent resource, hardware, route, repair and phase gates.
+        base = observe(s)
+        damaged = replace(base, relays=tuple(replace(r, integrity=100) for r in base.relays))
+        healthy = replace(damaged, trunks=tuple(replace(e, integrity=100) for e in damaged.trunks))
+        offline = observe(self.fresh(changed(self.scenario, "C4", strain=100,
+                                             load=0, compromised=False, offline=True)))
+        for obs in (base, damaged, healthy, offline, replace(base, resources=ZERO),
+                    observe(step(s, ())), observe(begin_round(step(s, ())))):
+            candidates = [Action("reserve")]
+            for kind, op in operations(obs.tuning).items():
+                if op.target_type == "relay":
+                    candidates.extend(Action(kind, relay.id) for relay in obs.relays)
+                elif op.target_type == "faction":
+                    candidates.extend(Action(kind, faction.id) for faction in obs.factions)
+                elif op.target_type == "route":
+                    candidates.extend(Action(kind, a.id, b.id)
+                                      for a in obs.relays for b in obs.relays if a.id != b.id)
+            expected = []
+            for action in candidates:
+                try:
+                    validate_batch(obs, (action,))
+                except (InvalidActionError, ResourceConflictError, MatchStateError):
+                    continue
+                expected.append(action)
+            self.assertEqual(legal_intents(obs), tuple(sorted(expected, key=lambda a: a.key)))
 
     def test_permutation_and_stale_commitment(self):
         s = self.fresh()
@@ -300,6 +340,56 @@ class InformationTests(EngineFixture):
         self.assertEqual(projection.points[0].delivered_range, (expected.delivered, expected.delivered))
         self.assertEqual(projection.points[0].offline_range, (expected.offline, expected.offline))
 
+    def test_forecast_streaming_matches_materialized_kernel_results(self):
+        obs = observe(self.fresh())
+        actions = (Action("quarantine", "C4"), Action("reserve"))
+        horizon, limit = 5, 16
+        batch = validate_batch(obs, actions)
+        hypotheses = build_hypotheses(obs, max_hypotheses=limit)
+        projection = forecast(obs, actions, horizon=horizon, max_hypotheses=limit)
+        self.assertGreater(len(hypotheses.states), 1)
+        self.assertEqual(projection.hypothesis_count, len(hypotheses.states))
+        self.assertEqual(projection.search_nodes, hypotheses.examined)
+        self.assertEqual(projection.exhaustive_current_snapshot, hypotheses.exhaustive)
+        frames = {}
+        # Independent reference reduction over the same authoritative dynamics,
+        # not a second implementation of physics or a hidden-state forecast.
+        for initial in reversed(hypotheses.states):
+            relays, trunks, factions = initial, obs.trunks, obs.factions
+            resources, unserved, reserve_due = obs.resources, obs.unserved, None
+            for round_no in range(obs.round, min(obs.rounds, obs.round + horizon - 1) + 1):
+                if round_no != obs.round:
+                    relays, unserved = complete_repairs(relays, obs.tuning, round_no, unserved)
+                    if reserve_due == round_no:
+                        resources = reserve_income(resources, obs.tuning)
+                snapshot = RoundInput(round_no, obs.rounds, obs.collapse_offline,
+                                      obs.demand_schedule[round_no - 1], obs.tuning,
+                                      relays, trunks, factions, resources, unserved, obs.events)
+                d = resolve_dynamics(snapshot, batch.actions if round_no == obs.round else (),
+                                     batch.cost if round_no == obs.round else ZERO)
+                frames.setdefault(round_no, []).append(d)
+                if d.outcome != "active":
+                    break
+                relays, trunks, factions = d.relays, d.trunks, d.factions
+                resources, unserved, reserve_due = d.resources, d.unserved, d.reserve_due
+        def extent(values):
+            return min(values), max(values)
+        expected = []
+        for round_no, group in sorted(frames.items()):
+            reports = tuple(
+                (r.id, *extent([d.readings[i].strain for d in group]),
+                 *extent([d.readings[i].load for d in group]))
+                for i, r in enumerate(group[0].readings)
+            )
+            expected.append(ForecastPoint(
+                round_no, len(group), extent([d.stability for d in group]),
+                extent([d.offline for d in group]), extent([d.delivered for d in group]),
+                obs.demand_schedule[round_no - 1], sum(d.outcome != "active" for d in group),
+                reports,
+            ))
+        self.assertEqual(projection.points, tuple(expected))
+        self.assertEqual(projection, forecast(obs, actions, horizon=horizon, max_hypotheses=limit))
+
     def test_forecast_budget_no_fabricated_projection(self):
         obs = observe(self.fresh())
         with self.assertRaises(InvalidActionError):
@@ -353,6 +443,32 @@ class LifecycleTests(EngineFixture):
         self.assertEqual((result.phase, result.outcome, result.last_completed), ("terminal", "collapse", 1))
         self.assertEqual(result.unserved, scenario.initial_workload)
         self.assertEqual(result.cumulative_service, 0)
+
+    def test_invariants_reject_history_ledger_and_event_corruption(self):
+        arrivals = (event("arrival", 1, "workload", None, None, 7),
+                    event("withdraw", 1, "workload", None, None, -3))
+        state = step(self.fresh(replace(self.scenario, events=arrivals)),
+                     [Action("shed", "A2")])
+        assert_invariants(state)
+        record = state.history[-1]
+        bad_records = (
+            replace(record, events=tuple(reversed(record.events))),
+            replace(record, events=(replace(record.events[0], amount=6), record.events[1])),
+            replace(record, readings=tuple(reversed(record.readings))),
+            replace(record, faction_trust=tuple(reversed(record.faction_trust))),
+            replace(record, stability=(record.stability + 1) % 101),
+        )
+        for bad in bad_records:
+            with self.subTest(record=bad), self.assertRaises(StateInvariantError):
+                assert_invariants(replace(state, history=(bad,)))
+        # Preserve the global conservation equation while falsifying its ledger.
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(state, added=state.added + 1, unserved=state.unserved + 1))
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(state, shed=state.shed + 1, added=state.added + 1))
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(state, phase="terminal", outcome="victory"))
+        self.assertEqual(restore_replay(build_replay(state)), state)
 
     def test_replay_roundtrip_and_tamper(self):
         s = self.fresh()

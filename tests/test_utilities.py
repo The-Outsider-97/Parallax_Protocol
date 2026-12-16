@@ -18,8 +18,8 @@ from utils.pp_errors import (
     StateInvariantError,
 )
 from utils.pp_helpers import (
-    MAX_SAFE_INTEGER, canonical_edge, canonical_json_bytes, canonical_sha256,
-    clamp_int, decode_json, floor_div, round_half_up,
+    MAX_CANONICAL_DEPTH, MAX_SAFE_INTEGER, canonical_edge, canonical_json_bytes, canonical_sha256,
+    clamp_int, decode_canonical_object, decode_json, floor_div, round_half_up,
 )
 
 
@@ -66,6 +66,25 @@ class HelperTests(unittest.TestCase):
         for raw in (b'{"x":1,"x":2}', b'NaN', b'1e999', b'Infinity'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode_json(raw)
+
+
+    def test_json_unicode_and_nesting_boundaries(self):
+        for raw in (b'{"value":"\ud800"}', b'{"\udfff":0}',
+                    b'{"value":["\ud800"]}', b'{"x":"\xff"}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode_json(raw)
+        self.assertEqual(decode_json(b'{"x":"\ud83d\ude80"}'), {"x": "\U0001f680"})
+        self.assertEqual(decode_json(b'{"x":0.5}'), {"x": 0.5})
+        self.assertEqual(decode_json(b'{"x":9007199254740992}'), {"x": MAX_SAFE_INTEGER + 1})
+        for raw in (b'{"x":0.5}', b'{"x":9007199254740992}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode_canonical_object(raw, max_bytes=1024)
+        boundary = b"[" * MAX_CANONICAL_DEPTH + b"0" + b"]" * MAX_CANONICAL_DEPTH
+        self.assertIsInstance(decode_json(boundary), list)
+        with self.assertRaises(ValueError):
+            decode_json(b"[" + boundary + b"]")
+        with self.assertRaises(ValueError):
+            decode_json(b"[" * 2000 + b"0" + b"]" * 2000)
 
 
 class ConfigTests(unittest.TestCase):
@@ -174,7 +193,8 @@ class ModelTests(unittest.TestCase):
             ModelRegistry(self.manifest)
         self.write_manifest([])
         self.assertEqual(ModelRegistry(self.manifest).list_models(), ())
-        for raw in (b"[]", b'{"a":1,"a":2}', b'{"a":1e999}'):
+        for raw in (b"[]", b'{"a":1,"a":2}', b'{"a":1e999}', b'{"a":"\ud800"}',
+                    b'{"a":' + b"[" * MAX_CANONICAL_DEPTH + b"0" + b"]" * MAX_CANONICAL_DEPTH + b"}"):
             self.artifact.write_bytes(raw)
             spec = {**self.spec, "sha256": hashlib.sha256(raw).hexdigest(),
                     "size_bytes": len(raw)}

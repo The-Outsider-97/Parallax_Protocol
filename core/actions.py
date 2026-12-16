@@ -8,7 +8,7 @@ from typing import Any
 from utils.pp_errors import InvalidActionError, MatchStateError, ResourceConflictError
 from utils.pp_helpers import canonical_edge, clamp_int
 from .network import apply_load_operations, quarantined
-from .observation import Observation, observation_digest
+from .observation import Observation, RelayView, observation_digest
 from .state import Action, ActionResult, Relay, Resources, Trunk, Tuning, ZERO
 
 
@@ -55,11 +55,37 @@ def _action(value: Any) -> Action:
     return value
 
 
+@dataclass(frozen=True)
+class _ValidationContext:
+    """Ephemeral public indexes shared by a batch or intent enumeration.
+
+    Never cached across observations; never contains authoritative state.
+    """
+
+    token: str
+    catalogue: dict[str, Operation]
+    relays: dict[str, RelayView]
+    edges: dict[tuple[str, str], int]
+    factions: frozenset[str]
+    damaged_incident: frozenset[str]
+
+
+def _validation_context(observation: Observation) -> _ValidationContext:
+    return _ValidationContext(
+        observation_digest(observation),
+        operations(observation.tuning),
+        {r.id: r for r in observation.relays},
+        {e.key: e.integrity for e in observation.trunks},
+        frozenset(f.id for f in observation.factions),
+        frozenset(rid for e in observation.trunks if e.integrity < 100 for rid in e.key),
+    )
+
+
 def validate_batch(observation: Observation, actions: Any) -> LockedBatch:
-    return _validate_batch(observation, actions, observation_digest(observation))
+    return _validate_batch(observation, actions, _validation_context(observation))
 
 
-def _validate_batch(observation: Observation, actions: Any, token: str) -> LockedBatch:
+def _validate_batch(observation: Observation, actions: Any, context: _ValidationContext) -> LockedBatch:
     """Validate only against public data. Never consult authoritative hidden state.
 
     Reported load is a lower bound. Hidden headroom/source constraints are
@@ -75,10 +101,9 @@ def _validate_batch(observation: Observation, actions: Any, token: str) -> Locke
     if len(set(batch)) != len(batch):
         raise InvalidActionError("Duplicate operation and target.")
     t = observation.tuning
-    catalogue = operations(t)
-    relays = {r.id: r for r in observation.relays}
-    edges = {e.key: e.integrity for e in observation.trunks}
-    factions = {f.id for f in observation.factions}
+    catalogue, relays, edges, factions = (
+        context.catalogue, context.relays, context.edges, context.factions
+    )
     outgoing: set[str] = set()
     cost = ZERO
     for action in batch:
@@ -102,9 +127,8 @@ def _validate_batch(observation: Observation, actions: Any, token: str) -> Locke
                 raise InvalidActionError("Operation requires an online relay.")
             if action.kind == "hard_reset" and r.integrity < t.reset_min_integrity:
                 raise InvalidActionError("Insufficient hardware integrity for reset.")
-            if action.kind == "overhaul" and r.integrity == 100 and not any(
-                r.id in edge and integrity < 100 for edge, integrity in edges.items()
-            ):
+            if (action.kind == "overhaul" and r.integrity == 100
+                    and r.id not in context.damaged_incident):
                 raise InvalidActionError("No hardware or incident trunk requires overhaul.")
             if action.kind in ("reroute", "shed"):
                 if r.id in outgoing:
@@ -124,16 +148,17 @@ def _validate_batch(observation: Observation, actions: Any, token: str) -> Locke
         cost = cost.add(op.cost)
     if not observation.resources.covers(cost):
         raise ResourceConflictError("Resource budget exceeded.")
-    return LockedBatch(observation.round, token, batch, cost)
+    return LockedBatch(observation.round, context.token, batch, cost)
 
 
 def legal_intents(observation: Observation) -> tuple[Action, ...]:
     """Enumerate public admissible single-operation intents, not a batch oracle."""
-    if observation.phase != "planning":
+    if observation.phase != "planning" or observation.outcome != "active":
         return ()
+    context = _validation_context(observation)
     result = []
     candidates = []
-    for kind, op in operations(observation.tuning).items():
+    for kind, op in context.catalogue.items():
         if op.target_type == "self":
             candidates.append(Action(kind))
         elif op.target_type == "faction":
@@ -143,10 +168,9 @@ def legal_intents(observation: Observation) -> tuple[Action, ...]:
                 candidates.extend((Action(kind, e.a, e.b), Action(kind, e.b, e.a)))
         else:
             candidates.extend(Action(kind, r.id) for r in observation.relays)
-    token = observation_digest(observation)
     for action in candidates:
         try:
-            _validate_batch(observation, (action,), token)
+            _validate_batch(observation, (action,), context)
         except (InvalidActionError, ResourceConflictError):
             continue
         result.append(action)
