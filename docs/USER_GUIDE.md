@@ -1,1 +1,92 @@
+# Parallax Protocol — Solo operator guide
 
+## Start the authoritative game
+
+Use a compatible actual SLAI foundation on the Python import path as specified
+in the root README. From the Parallax repository root:
+
+```sh
+python -m app --check
+python -m app
+```
+
+Open the printed local launch URL if a browser does not open automatically.
+The token is exchanged for the authenticated local session cookie; keep the URL
+and private application directory confidential. The app binds loopback only.
+This interface uses the real Python engine; the standalone legacy HTML prototype
+has different rules and is not connected.
+
+## Mission control
+
+Choose a validated scenario and Start new mission. Open a saved mission to
+resume its current authoritative revision, including a committed pass or
+nonempty locked action batch. Saved missions are paginated. Reload mission
+refreshes the current state from the host. Refresh server rechecks availability
+and reloads the active mission. A private database persists actual mission
+state even across a server restart. Reopen the authenticated launch URL after
+a restart if required.
+
+## Planning
+
+The dashboard displays reported stability, delivered service/demand, assigned
+and unserved workload, shedding, discrepancy, resources and action slots.
+The topology shows relays and trunks. Select a relay using mouse or keyboard
+(Tab, Enter/Space) to inspect telemetry and effect deadlines. The telemetry
+and trunk tables are alternative text-based views; network colors are not
+the sole source of status information. Reported strain/load and estimated
+stability are not hidden true conditions. Factions show public trust and
+leverage thresholds. Only disclosed events appear.
+
+Choose one of the legal single-operation intents and add it to the draft.
+The displayed costs come from the authoritative catalogue of the frozen
+scenario; draft resource totals are simple addition, not a legality decision.
+The server enforces simultaneous conflicts and affordability. Remove an
+operation or clear the draft as needed. Empty batches are valid passes.
+One uncommitted draft is retained in browser sessionStorage, scoped to
+mission ID, revision and observation token. Refreshing the same tab can
+restore it; switching missions or closing the tab can discard it. It is not
+a durable database checkpoint or synchronized across browser tabs.
+
+Forecast draft requests a read-only bounded forecast of the selected batch
+through the real forecasting service. Ranges represent evaluated hypotheses,
+not probabilities or guaranteed global limits; subsequent projected rounds
+pass and undisclosed events remain unknown. Forecasts are invalidated when
+the draft changes or the mission reloads.
+
+Commit batch locks the exact batch. It cannot be undone. Resolve committed
+round executes it once. Inspect the public round review and select Advance
+to next round when available. Resolve and advance are distinct operations.
+The client never computes game physics, resource income, legal action
+enumeration, terminal outcomes or rankings.
+
+## Recovery and review
+
+If a command's response is lost, the retry panel retains its exact request
+ID, endpoint and payload in sessionStorage. Retry exact command, rather
+than submitting another. Network and server failures leave the command
+pending. A definitive API rejection releases it and the operator can refresh
+the mission. The client prevents additional mutations while a retry is
+unresolved. If sessionStorage is unavailable or corrupt, mutations are
+disabled rather than using unsafe retry IDs. SessionStorage is specific to
+the tab and origin; it is not guaranteed to survive tab closure or a port
+change. Do not retry a command against an unrelated server/database.
+The database receipt remains the authoritative source of idempotency.
+
+After termination, the terminal panel shows true stability, objectives,
+cumulative service and paginated historical actual relay conditions. Export
+downloads the actual verified private replay. Those details are unavailable
+before termination. Treat exported replays as private files.
+
+Mission administration offers confirmed deletion when no batch is locked.
+Deletion does not erase backups or all historical receipts.
+
+## Current limitations
+
+This is a dependency-free browser client served by the existing local app,
+not the reserved TypeScript client, remote multiplayer, or SLAI integration.
+No gameplay rules are duplicated. The initial radial layout is a deterministic
+visualization, not a physical network model. Large networks may require
+scrolling. Browser acceptance and human playtesting must pass before
+claiming graphical playability is certified. The shipped scenario remains
+provisional until the qualification gate and balance review produce evidence.
+See [API.md](API.md), [ENGINE.md](ENGINE.md) and [EVALUATION.md](EVALUATION.md).
