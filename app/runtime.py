@@ -22,6 +22,8 @@ from core.scenario import load_scenarios
 from core.rules import new_game
 from core.state import RULES_VERSION, SCHEMA_VERSION, Scenario, to_primitive
 from services.forecast import forecast
+from services.competition import ControllerRuntime, MODES
+from .competition import CompetitionStore
 from utils.pp_errors import (
     ApplicationClosedError, ApplicationStartupError, ForecastBusyError,
     MatchStateError, ScenarioValidationError,
@@ -42,7 +44,8 @@ class ParallaxApplication:
     """One authenticated local operator; not a multi-user/remote deployment."""
 
     def __init__(self, *, data_dir: Path, config_path: Path | None = None,
-                 max_matches: int = DEFAULT_MAX_MATCHES):
+                 max_matches: int = DEFAULT_MAX_MATCHES, slai_python: Path | None = None,
+                 slai_checkout: Path | None = None):
         try:
             scenarios = load_scenarios(config_path, force_reload=True)
             for scenario in scenarios:
@@ -86,6 +89,13 @@ class ParallaxApplication:
         except OSError as exc:
             raise classify_oserror(exc, "initialize versioned mission storage") from exc
         self._store = MissionStore(version_root / MISSION_DB_NAME, max_matches=max_matches)
+        try:
+            self._competitions = CompetitionStore(version_root / "competitions.sqlite3",
+                runtime=ControllerRuntime(slai_python, slai_checkout), max_matches=max_matches)
+        except BaseException:
+            self._store.close()
+            raise
+        self._slai_configured = slai_python is not None and slai_checkout is not None
         logger.info("Parallax application initialized | scenarios=%d", len(scenarios))
 
     @contextmanager
@@ -115,7 +125,10 @@ class ParallaxApplication:
             self._closing = True
             self._condition.wait_for(lambda: self._active == 0)
             try:
-                self._store.close()
+                try:
+                    self._competitions.close()
+                finally:
+                    self._store.close()
             finally:
                 self._closed = True
                 self._condition.notify_all()
@@ -138,6 +151,38 @@ class ParallaxApplication:
         """Explicit full logical verification, not part of routine health polling."""
         with self._operation():
             return self._store.audit()
+
+    def competition_health(self):
+        with self._operation():
+            return {"modes": list(MODES), "slai_configured": self._slai_configured}
+
+    def competition_audit(self):
+        with self._operation():
+            return self._competitions.audit()
+
+    def competition_create(self, request_id, mode, scenario_id):
+        with self._operation():
+            return self._competitions.create(request_id, mode, scenario_id, self._lookup)
+
+    def competition_list(self, *, offset, limit):
+        with self._operation():
+            return self._competitions.list(offset=offset, limit=limit)
+
+    def competition_view(self, match_id):
+        with self._operation():
+            return self._competitions.view(match_id)
+
+    def competition_step(self, match_id, request_id, revision, token, actions):
+        with self._operation():
+            return self._competitions.step(match_id, request_id, revision, token, actions)
+
+    def competition_cancel(self, match_id, request_id, revision):
+        with self._operation():
+            return self._competitions.cancel(match_id, request_id, revision)
+
+    def competition_replay(self, match_id, side):
+        with self._operation():
+            return self._competitions.replay(match_id, side)
 
     def scenarios(self) -> tuple[dict[str, Any], ...]:
         with self._operation():

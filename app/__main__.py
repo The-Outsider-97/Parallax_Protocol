@@ -14,8 +14,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=0, help="Loopback port (0 selects a free port)")
     parser.add_argument("--max-matches", type=int, default=128, help="Maximum stored missions")
     parser.add_argument("--no-browser", action="store_true", help="Print access link without opening a browser")
+    parser.add_argument("--slai-checkout", type=Path, help="Dedicated reviewed SLAI checkout for competitive controllers")
+    parser.add_argument("--slai-python", type=Path, help="Python interpreter in the actual SLAI environment")
     parser.add_argument("--check", action="store_true", help="Validate configuration and open/check the mission database, then exit")
     args = parser.parse_args(argv)
+    if (args.slai_checkout is None) != (args.slai_python is None):
+        parser.error("--slai-checkout and --slai-python must be supplied together")
     if not 0 <= args.port <= 65535 or not 1 <= args.max_matches <= 10000:
         parser.error("port must be 0–65535 and max-matches must be 1–10000")
     try:
@@ -35,10 +39,13 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = args.data_dir if args.data_dir is not None else default_data_dir(SLUG, TITLE)
     try:
         with ParallaxApplication(data_dir=data_dir, config_path=args.config,
-                                 max_matches=args.max_matches) as app:
+                                 max_matches=args.max_matches, slai_python=args.slai_python,
+                                 slai_checkout=args.slai_checkout) as app:
             if args.check:
                 health = app.health()
                 checked = app.check_storage()
+                competitive = app.competition_audit()
+                print(f"Verified competitions={competitive['competitions']}; receipts={competitive['competition_receipts']}")
                 print(f"Configuration: {health['scenario_count']} validated scenario(s); "
                       f"rules={health['rules_version']}; database integrity=ok; "
                       f"verified missions={checked['missions']}; receipts={checked['receipts']}")

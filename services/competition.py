@@ -1,0 +1,198 @@
+"""Parallel Operations: two independent authoritative missions.
+
+A round is all-or-nothing. Each controller receives only its own observation,
+and neither opponent's terminal outcome nor private replay is disclosed until
+both missions terminate. This is a trusted host service, not remote multiplayer.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from controllers.base import decide
+from controllers.npc import investigative, POLICY_VERSION as NPC_VERSION
+from controllers.slai import SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
+from core.actions import legal_intents, operations
+from core.observation import observe, observation_digest
+from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
+from core.state import GameState, Scenario, scenario_digest, to_primitive
+from services.replay import build_replay, restore_replay
+from utils.pp_errors import (
+    APIRequestError, CheckpointIntegrityError, ControllerDependencyError,
+    MatchStateError, ObservationAccessError,
+)
+
+VERSION = "pp-parallel-1"
+MODES = {"PvN": ("P", "N"), "PvS": ("P", "S"), "NvS": ("N", "S"), "SvS": ("S", "S")}
+SIDES = ("left", "right")
+
+
+@dataclass(frozen=True)
+class ControllerRuntime:
+    """Explicit local agent runtime. Workers are fresh per decision.
+
+    No learned or mutable worker state is carried across a durable restart.
+    This costs startup time but gives restart-independent policy input.
+    """
+    python: Path | None = None
+    checkout: Path | None = None
+
+    def revision(self) -> str:
+        if self.python is None or self.checkout is None:
+            raise ControllerDependencyError("Configure an explicit SLAI interpreter and checkout.")
+        if not self.python.is_file():
+            raise ControllerDependencyError("SLAI interpreter is unavailable.")
+        return _check_checkout(self.checkout)
+
+    def actions(self, kind: str, observation, revision: str | None):
+        if kind == "N":
+            return decide(investigative, observation)
+        if kind != "S" or revision is None:
+            raise ControllerDependencyError("Unsupported autonomous controller.")
+        if self.revision() != revision:
+            raise ControllerDependencyError("The frozen SLAI revision is not available.")
+        with SLAIController(python=self.python, checkout=self.checkout, mode="full") as worker:
+            if worker.revision != revision:
+                raise ControllerDependencyError("SLAI runtime changed during startup.")
+            actions = decide(worker, observation)
+            trace = worker.last_decision
+            if trace is None or trace.agents != ("reasoning", "planning"):
+                raise ControllerDependencyError("Required agent execution evidence is absent.")
+            return actions
+
+
+@dataclass(frozen=True)
+class Competition:
+    id: str
+    mode: str
+    revision: int
+    left: GameState
+    right: GameState
+    slai_revision: str | None
+    npc_version: str
+    slai_version: str
+    canceled: bool = False
+
+    @property
+    def status(self) -> str:
+        if self.canceled:
+            return "canceled"
+        if self.left.phase == self.right.phase == "terminal":
+            return "terminal"
+        return "active"
+
+    @property
+    def human(self) -> bool:
+        return MODES[self.mode][0] == "P"
+
+
+def create_competition(match_id: str, mode: str, scenario: Scenario, runtime: ControllerRuntime) -> Competition:
+    if type(mode) is not str or mode not in MODES:
+        raise APIRequestError("Unsupported Parallel Operations mode.")
+    revision = runtime.revision() if "S" in MODES[mode] else None
+    return Competition(match_id, mode, 0, new_game(scenario), new_game(scenario),
+                       revision, NPC_VERSION, SLAI_VERSION)
+
+
+def assert_pair(pair: Competition) -> None:
+    if (pair.mode not in MODES or type(pair.revision) is not int or pair.revision < 0
+            or type(pair.canceled) is not bool
+            or ("S" in MODES[pair.mode]) != (pair.slai_revision is not None)
+            or scenario_digest(pair.left.scenario) != scenario_digest(pair.right.scenario)):
+        raise CheckpointIntegrityError("Invalid competitive checkpoint.")
+    states = (pair.left, pair.right)
+    completed = max(s.last_completed for s in states)
+    if (pair.revision != completed + int(pair.canceled)
+            or any(s.phase not in ("planning", "terminal") or
+                   (s.phase == "planning" and s.last_completed != completed) for s in states)
+            or (pair.canceled and all(s.phase == "terminal" for s in states))):
+        raise CheckpointIntegrityError("Competitive round lifecycle is inconsistent.")
+
+
+def summary(pair: Competition) -> dict[str, Any]:
+    """Active/aborted summaries intentionally reveal no opponent progress."""
+    return {"match_id": pair.id, "mode": pair.mode, "scenario_id": pair.left.scenario.id,
+            "revision": pair.revision, "status": pair.status}
+
+
+def public_view(pair: Competition) -> dict[str, Any]:
+    result = summary(pair)
+    result["controllers"] = list(MODES[pair.mode])
+    result["human"] = None
+    result["result"] = None
+    if pair.status == "active" and pair.human:
+        observation = observe(pair.left)
+        result["human"] = {
+            "observation": to_primitive(observation),
+            "observation_token": observation_digest(observation),
+            "legal_actions": to_primitive(legal_intents(observation)) if pair.left.phase == "planning" else [],
+            "operation_costs": {k: to_primitive(v.cost) for k, v in operations(observation.tuning).items()},
+        }
+    elif pair.status == "terminal":
+        comparison = compare_missions(pair.left, pair.right)
+        result["result"] = {"winner": "left" if comparison > 0 else "right" if comparison < 0 else "tie",
+                            "left": terminal_debrief(pair.left), "right": terminal_debrief(pair.right),
+                            "npc_version": pair.npc_version, "slai_version": pair.slai_version,
+                            "slai_revision": pair.slai_revision}
+    return result
+
+
+def advance_pair(pair: Competition, revision: int, token: str | None, actions: list | None,
+                 runtime: ControllerRuntime) -> Competition:
+    assert_pair(pair)
+    if pair.status != "active" or type(revision) is not int or revision != pair.revision:
+        raise MatchStateError("Competition is not active or its revision is stale.")
+    if pair.npc_version != NPC_VERSION or pair.slai_version != SLAI_VERSION:
+        raise ControllerDependencyError("The frozen controller policy version is unavailable.")
+    human_planning = pair.human and pair.left.phase == "planning"
+    if human_planning:
+        if type(actions) is not list or token != observation_digest(observe(pair.left)):
+            raise MatchStateError("Current human observation token and action array are required.")
+        human_batch = commit_batch(pair.left, actions)
+    elif actions is not None or token is not None:
+        raise APIRequestError("This round does not accept a human action batch.")
+    else:
+        human_batch = None
+
+    # Collect BOTH locks before resolving EITHER mission. An error on either
+    # side aborts the whole pure operation, never changes the stored pair.
+    states = (pair.left, pair.right)
+    locks = []
+    for side, (kind, state) in enumerate(zip(MODES[pair.mode], states, strict=True)):
+        if state.phase == "terminal":
+            locks.append(None)
+        elif kind == "P":
+            locks.append(human_batch)
+        else:
+            locks.append(commit_batch(state, runtime.actions(kind, observe(state), pair.slai_revision)))
+    successors = []
+    for state, locked in zip(states, locks, strict=True):
+        if locked is not None:
+            state = resolve_round(state, locked)
+            if state.phase == "review":
+                state = begin_round(state)
+        successors.append(state)
+    result = replace(pair, revision=pair.revision + 1, left=successors[0], right=successors[1])
+    assert_pair(result)
+    return result
+
+
+def cancel_pair(pair: Competition, revision: int) -> Competition:
+    if pair.status != "active" or type(revision) is not int or revision != pair.revision:
+        raise MatchStateError("Competition is not active or its revision is stale.")
+    result = replace(pair, canceled=True, revision=pair.revision + 1)
+    assert_pair(result)
+    return result
+
+
+def terminal_replay(pair: Competition, side: str) -> bytes:
+    if pair.status != "terminal":
+        raise ObservationAccessError("Both missions must terminate before replay disclosure.")
+    if side not in SIDES:
+        raise APIRequestError("Unknown competition side.")
+    state = pair.left if side == "left" else pair.right
+    raw = build_replay(state)
+    if restore_replay(raw) != state:
+        raise CheckpointIntegrityError("Competitive replay verification failed.")
+    return raw

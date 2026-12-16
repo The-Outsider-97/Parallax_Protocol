@@ -101,10 +101,58 @@ def export_replay(app: ParallaxApplication, request: Request):
     return file_response(app.export_replay(mid), f"parallax-{mid}.json", "application/json")
 
 
+def competition_health(app: ParallaxApplication, request: Request):
+    c.read_query(request, set())
+    return ok(app.competition_health())
+
+
+def competition_list(app: ParallaxApplication, request: Request):
+    c.read_query(request, {"offset", "limit"})
+    return ok(app.competition_list(offset=c.query_int(request, "offset", 0, 0, 1000000),
+                                   limit=c.query_int(request, "limit", 25, 1, c.MAX_LIST_LIMIT)))
+
+
+def competition_create(app: ParallaxApplication, request: Request):
+    body = c.read_object(request, {"request_id", "scenario_id", "mode"})
+    return created(app.competition_create(c.request_id(body), body["mode"], c.scenario_id(body["scenario_id"])))
+
+
+def competition_view(app: ParallaxApplication, request: Request):
+    c.read_query(request, set())
+    return ok(app.competition_view(c.match_id(request)))
+
+
+def competition_step(app: ParallaxApplication, request: Request):
+    body = c.read_object(request, {"request_id", "revision"}, optional={"observation_token", "actions"})
+    if ("observation_token" in body) != ("actions" in body):
+        raise APIRequestError("Supply both human actions and observation token, or neither.")
+    return ok(app.competition_step(c.match_id(request), c.request_id(body), c.revision(body),
+        c.observation_token(body) if "actions" in body else None,
+        c.actions(body) if "actions" in body else None))
+
+
+def competition_cancel(app: ParallaxApplication, request: Request):
+    body = c.read_object(request, {"request_id", "revision"})
+    return ok(app.competition_cancel(c.match_id(request), c.request_id(body), c.revision(body)))
+
+
+def competition_replay(app: ParallaxApplication, request: Request):
+    c.read_query(request, set())
+    mid, side = c.match_id(request), request.params.get("side")
+    return file_response(app.competition_replay(mid, side), f"parallax-{mid}-{side}.json", "application/json")
+
+
 def build_router() -> Router:
     router = Router()
     for method, path, handler in (
         ("GET", "/health", health),
+        ("GET", "/competition-health", competition_health),
+        ("GET", "/competitions", competition_list),
+        ("POST", "/competitions", competition_create),
+        ("GET", "/competitions/{match_id}", competition_view),
+        ("POST", "/competitions/{match_id}/step", competition_step),
+        ("POST", "/competitions/{match_id}/cancel", competition_cancel),
+        ("GET", "/competitions/{match_id}/replay/{side}", competition_replay),
         ("GET", "/scenarios", scenarios),
         ("GET", "/matches", list_matches),
         ("POST", "/matches", create_match),
