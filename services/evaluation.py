@@ -439,7 +439,8 @@ def qualification(runs: tuple[Evaluation, ...], *, repeat: int) -> dict:
     victorious = set(summary["victorious_policies"])
     checks = {
         "complete_policy_portfolio": complete,
-        "repeated_replay_evidence": repeat >= 2,
+        "reference_policy_version": all(r.policy_version == POLICY_VERSION for r in runs),
+        "repeated_replay_evidence": type(repeat) is int and repeat >= 2,
         "observation_only_reference_victory": bool(victorious & reference),
         "idle_does_not_win": "idle" not in victorious,
         "no_single_mechanic_stress_victory": not bool(victorious & stress),
