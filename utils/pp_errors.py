@@ -110,6 +110,21 @@ class ControllerDependencyError(DependencyMissing, PPError):
     code = "pp_controller_dependency_missing"
 
 
+class ControllerProtocolError(PPError):
+    """External controller returned malformed or mismatched data."""
+    status, code = 502, "pp_controller_protocol"
+
+
+class ControllerExecutionError(PPError):
+    """Controller execution failed; no replacement policy was used."""
+    status, code = 502, "pp_controller_execution"
+
+
+class ControllerTimeoutError(ControllerExecutionError):
+    """External controller exceeded its bounded response time."""
+    status, code = 504, "pp_controller_timeout"
+
+
 class APIRequestError(BadRequest, PPError):
     """Malformed or unsupported public API request."""
 
@@ -174,6 +189,9 @@ __all__ = [
     "ModelIntegrityError",
     "ModelCompatibilityError",
     "ControllerDependencyError",
+    "ControllerProtocolError",
+    "ControllerExecutionError",
+    "ControllerTimeoutError",
     "APIRequestError",
     "IdempotencyConflictError",
     "MissionNotFoundError",
