@@ -1,1 +1,364 @@
+"""Trusted offline evaluation of observation-only deterministic reference policies.
 
+Uses the actual engine and verified replay; no rule copies, hidden-state
+oracle, random policy, learned model, or silent fallback. In-process Python
+callables are trusted code, not a sandbox for third-party controllers.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+from statistics import median
+import tempfile
+from time import perf_counter_ns
+from typing import Callable
+
+from core.actions import legal_intents, validate_batch
+from core.observation import Observation, observe
+from core.rules import begin_round, commit_batch, new_game, ranking_key, resolve_round, terminal_debrief
+from core.scenario import load_scenario
+from core.state import Action, Resources, Scenario, RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
+from services.forecast import forecast
+from services.replay import build_replay, restore_replay
+from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInvariantError
+
+Policy = Callable[[Observation], tuple[Action, ...]]
+POLICY_VERSION = "reference-1"
+LOOKAHEAD_HORIZON = 2
+LOOKAHEAD_HYPOTHESES = 8
+LOOKAHEAD_NODES = 100000
+LOOKAHEAD_SINGLE_LIMIT = 4
+
+
+def idle(observation: Observation) -> tuple[Action, ...]:
+    return ()
+
+
+def _greedy(observation: Observation, priorities: dict[Action, int]) -> tuple[Action, ...]:
+    """Admit positive-priority legal operations through the real batch validator."""
+    selected: tuple[Action, ...] = ()
+    for action in sorted(priorities, key=lambda a: (-priorities[a], a.key)):
+        if priorities[action] <= 0 or len(selected) >= observation.slots:
+            break
+        try:
+            selected = validate_batch(observation, selected + (action,)).actions
+        except (InvalidActionError, ResourceConflictError):
+            continue
+    return selected
+
+
+def _priorities(obs: Observation, mode: str) -> dict[Action, int]:
+    """Transparent heuristic priorities, not estimates of hidden strain.
+
+    Weights are fixed reference-policy choices, not calibrated game parameters.
+    Positive scores express intent to act; they are not probabilities or rewards.
+    """
+    t = obs.tuning
+    relays = {r.id: r for r in obs.relays}
+    factions = {f.id: f for f in obs.factions}
+    pressure = Counter()
+    for edge in obs.trunks:
+        a, b = relays[edge.a], relays[edge.b]
+        pressure[a.id] += b.strain * edge.integrity // 100
+        pressure[b.id] += a.strain * edge.integrity // 100
+    scores = {}
+    for action in legal_intents(obs):
+        node = relays.get(action.target)
+        kind = action.kind
+        score = 0
+        if mode in ("reactive", "preventive", "combined", "workload"):
+            if kind == "repair" and obs.round + t.repair_delay <= obs.rounds:
+                score = 120 if mode != "workload" else 140
+            elif node is not None and kind in ("stabilize", "hard_reset") and mode != "workload":
+                risk = node.strain
+                if mode != "reactive":
+                    risk += pressure[node.id] * t.pressure_gain // 100
+                    risk += node.load // t.load_divisor
+                    risk += (100 - node.integrity) // t.damage_divisor
+                    risk += sum(e.amount for e in obs.events if e.kind == "strain"
+                                and e.target == node.id and e.round == obs.round)
+                    if not node.verified and obs.discrepancy:
+                        risk += t.quantize
+                if kind == "stabilize":
+                    score = risk - (t.degrading_at if mode == "reactive" else 15)
+                elif risk >= t.compromised_at + 10:
+                    score = risk - 30 + (10 if risk >= t.offline_at else 0)
+            elif mode in ("preventive", "combined") and kind == "overhaul" and node is not None:
+                score = max(0, 65 - node.integrity) - node.strain // 3
+            elif mode in ("preventive", "combined") and kind == "audit" and node is not None:
+                if not node.verified and obs.discrepancy:
+                    score = node.strain // 2 + 5
+            elif mode in ("workload", "combined") and kind == "reroute":
+                dest = relays[action.destination]
+                score = (node.strain - dest.strain) + 2 * (node.load - dest.load) - 15
+            elif mode == "workload" and kind == "quarantine" and node is not None:
+                if node.quarantine_until is None and obs.delivered - t.quarantine_service >= obs.demand:
+                    score = node.strain - t.compromised_at
+        if mode in ("diplomacy", "combined") and kind == "negotiate":
+            faction = factions[action.target]
+            score = max(0, faction.leverage_threshold - faction.trust) + (30 if faction.trust <= t.hostile_trust else 0)
+            if mode == "diplomacy":
+                score += (100 - faction.trust) // 2
+        if kind == "reserve" and mode in ("preventive", "combined", "diplomacy"):
+            if obs.round < obs.rounds and obs.resources.energy < t.stabilize_energy * 2:
+                score = 25
+        scores[action] = score
+    return scores
+
+
+def reactive(observation: Observation) -> tuple[Action, ...]:
+    return _greedy(observation, _priorities(observation, "reactive"))
+
+
+def preventive(observation: Observation) -> tuple[Action, ...]:
+    return _greedy(observation, _priorities(observation, "preventive"))
+
+
+def workload(observation: Observation) -> tuple[Action, ...]:
+    return _greedy(observation, _priorities(observation, "workload"))
+
+
+def diplomacy(observation: Observation) -> tuple[Action, ...]:
+    return _greedy(observation, _priorities(observation, "diplomacy"))
+
+
+def combined(observation: Observation) -> tuple[Action, ...]:
+    return _greedy(observation, _priorities(observation, "combined"))
+
+
+def lookahead(obs: Observation) -> tuple[Action, ...]:
+    """Bounded comparison of heuristic batches and four single intents.
+
+    Optimizes selected-hypothesis ranges, not guaranteed bounds; no hidden
+    state enters the candidate generation, scoring or tie-breaking.
+    """
+    scores = _priorities(obs, "combined")
+    candidates = {(), reactive(obs), preventive(obs), workload(obs), diplomacy(obs),
+                  _greedy(obs, scores)}
+    ranked = sorted(scores, key=lambda a: (-scores[a], a.key))
+    candidates.update((a,) for a in ranked[:LOOKAHEAD_SINGLE_LIMIT])
+    best, best_score = (), None
+    for actions in sorted(candidates, key=lambda batch: tuple(a.key for a in batch)):
+        locked = validate_batch(obs, actions)
+        projection = forecast(obs, locked.actions, horizon=LOOKAHEAD_HORIZON,
+                              max_hypotheses=LOOKAHEAD_HYPOTHESES, node_budget=LOOKAHEAD_NODES)
+        points = projection.points
+        # Early termination before the deadline means collapse. At the final
+        # round terminal samples are expected, so assess service and stability.
+        early = sum(p.terminal_samples for p in points if p.round < obs.rounds)
+        score = (
+            -early,
+            -max(p.offline_range[1] for p in points),
+            -sum(max(0, p.demand - p.delivered_range[0]) for p in points),
+            min(p.stability_range[0] for p in points),
+            sum(p.stability_range[0] for p in points),
+            -locked.cost.weighted(obs.tuning.cost_weights),
+        )
+        if best_score is None or score > best_score:
+            best, best_score = locked.actions, score
+    return best
+
+
+POLICIES: tuple[tuple[str, Policy], ...] = (
+    ("idle", idle), ("reactive", reactive), ("preventive", preventive),
+    ("workload", workload), ("diplomacy", diplomacy), ("combined", combined),
+    ("lookahead", lookahead),
+)
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    scenario_id: str
+    scenario_sha256: str
+    rules_version: str
+    schema_version: int
+    policy_id: str
+    policy_version: str
+    outcome: str
+    completed_rounds: int
+    objective_status: tuple[str, ...]
+    ranking: tuple[int, ...]
+    stability: int
+    cumulative_service: int
+    total_scheduled_demand: int
+    completed_demand: int
+    completed_delivered: int
+    offline: int
+    faction_trust: tuple[tuple[str, int], ...]
+    gross_spent: Resources
+    final_resources: Resources
+    action_counts: tuple[tuple[str, int], ...]
+    action_status_counts: tuple[tuple[str, str, int], ...]
+    passes: int
+    added: int
+    withdrawn: int
+    shed: int
+    unserved: int
+    state_sha256: str
+    replay_sha256: str
+
+
+@dataclass(frozen=True)
+class Run:
+    result: Evaluation
+    replay: bytes
+    # Deliberately separate from deterministic evaluation identity.
+    timings_ns: tuple[tuple[str, int], ...]
+
+
+def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
+             policy_version: str, profile: bool = False) -> Run:
+    """Run a finite real mission; reject invalid policy output without fallback."""
+    if not policy_id or not policy_version or not callable(policy):
+        raise ValueError("An explicit policy identity, version and callable are required.")
+    timing: Counter[str] = Counter()
+
+    def measured(stage, fn, *args):
+        if not profile:
+            return fn(*args)
+        start = perf_counter_ns()
+        try:
+            return fn(*args)
+        finally:
+            timing[stage] += perf_counter_ns() - start
+
+    state = measured("initialize", new_game, scenario)
+    while state.phase == "planning":
+        observation = measured("observe", observe, state)
+        actions = measured("policy", policy, observation)
+        locked = measured("commit", commit_batch, state, actions)
+        state = measured("resolve", resolve_round, state, locked)
+        if state.phase == "review":
+            state = measured("advance", begin_round, state)
+    if state.phase != "terminal":
+        raise StateInvariantError("Evaluation ended outside the terminal phase.")
+    replay = measured("replay_build", build_replay, state)
+    if measured("replay_restore", restore_replay, replay) != state:
+        raise StateInvariantError("Evaluation replay does not restore the terminal state.")
+    debrief = terminal_debrief(state)
+    counts = Counter(item.action.kind for h in state.history for item in h.actions)
+    statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
+    report = Evaluation(
+        scenario.id, scenario_digest(scenario), RULES_VERSION, SCHEMA_VERSION,
+        policy_id, policy_version, state.outcome, state.last_completed,
+        debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
+        sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
+        sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
+        state.gross_spent, state.resources, tuple(sorted(counts.items())),
+        tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
+        sum(not h.actions for h in state.history), state.added, state.withdrawn,
+        state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
+    )
+    return Run(report, replay, tuple(sorted(timing.items())))
+
+
+def profile_storage(scenario: Scenario, policy: Policy, *, config_path: Path | None,
+                    expected: Run) -> dict[str, int]:
+    """Qualify actual local persistence against the same headless replay.
+
+    Fresh private SQLite directory, actual app lifecycle, independent restart
+    after the first commit, actual storage audit and export. Not HTTP latency.
+    """
+    from applications.tools.validation import new_id
+    from app.runtime import ParallaxApplication
+
+    timing: Counter[str] = Counter()
+
+    def measured(stage, fn, *args, **kwargs):
+        start = perf_counter_ns()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            timing[stage] += perf_counter_ns() - start
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "data"
+        app = measured("startup", ParallaxApplication, data_dir=root, config_path=config_path)
+        try:
+            receipt = measured("create", app.create, new_id(), scenario.id)
+            mid = receipt.match_id
+            restarted = False
+            while receipt.phase != "terminal":
+                view = measured("view", app.view, mid)
+                actions = measured("policy", policy, view.observation)
+                locked = measured("commit", app.mutate, mid, new_id(), "commit", view.revision,
+                                  token=view.observation_token, actions=to_primitive(actions))
+                if not restarted:
+                    measured("close", app.close)
+                    app = measured("restart", ParallaxApplication, data_dir=root, config_path=config_path)
+                    resumed = measured("view", app.view, mid)
+                    if not resumed.committed or resumed.revision != locked.revision:
+                        raise StateInvariantError("Benchmark lost a committed batch during restart.")
+                    restarted = True
+                receipt = measured("resolve", app.mutate, mid, new_id(), "resolve", locked.revision)
+                if receipt.phase == "review":
+                    receipt = measured("advance", app.mutate, mid, new_id(), "advance", receipt.revision)
+            raw = measured("export", app.export_replay, mid)
+            if raw != expected.replay:
+                raise StateInvariantError("Persistent and headless mission replays differ.")
+            measured("audit", app.check_storage)
+        finally:
+            measured("close", app.close)
+    return dict(sorted(timing.items()))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", default="kappa-01")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--policy", choices=("all", *(name for name, _ in POLICIES)), default="all")
+    parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--profile", action="store_true", help="Collect wall-clock stage durations")
+    parser.add_argument("--storage", action="store_true", help="Also profile real SQLite application/restart")
+    parser.add_argument("--output", type=Path, help="New directory for private replays and report")
+    args = parser.parse_args(argv)
+    if not 1 <= args.repeat <= 20:
+        parser.error("--repeat must be 1–20")
+    if args.output is not None and args.output.exists():
+        parser.error("--output must not already exist")
+    scenario = load_scenario(args.scenario, args.config)
+    entries = []
+    replays = {}
+    for name, policy in POLICIES:
+        if args.policy not in ("all", name):
+            continue
+        first = evaluate(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
+                         profile=args.profile)
+        samples = [dict(first.timings_ns)]
+        for _ in range(1, args.repeat):
+            other = evaluate(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
+                             profile=args.profile)
+            if other.result != first.result or other.replay != first.replay:
+                raise StateInvariantError("Repeated reference-policy evaluation diverged.")
+            samples.append(dict(other.timings_ns))
+        row = {"result": to_primitive(first.result), "repeat_count": args.repeat}
+        if args.profile:
+            row["engine_timings_ns"] = {stage: {"samples": [s[stage] for s in samples],
+                                               "median": median(s[stage] for s in samples)}
+                                        for stage in samples[0]}
+        if args.storage:
+            row["storage_timings_ns"] = profile_storage(scenario, policy, config_path=args.config, expected=first)
+        entries.append(row)
+        replays[name] = first.replay
+    report = {"evaluation_version": 1, "policy_version": POLICY_VERSION,
+              "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
+                            "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
+              "runs": entries}
+    output = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    if args.output is not None:
+        # Private terminal replays contain hidden scenario data. The caller
+        # owns Windows ACLs and must not serve or publish this directory.
+        args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
+        for name, raw in replays.items():
+            (args.output / (name + ".replay.json")).write_bytes(raw)
+        (args.output / "report.json").write_text(output + "\n", encoding="utf-8")
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
