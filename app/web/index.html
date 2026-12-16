@@ -3,26 +3,65 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Parallax Protocol — local operator API</title>
+  <title>Parallax Protocol — Solo Operations</title>
   <link rel="stylesheet" href="/api-console.css">
+  <script src="/api-console.js" defer></script>
 </head>
 <body>
 <main>
-  <header><p class="eyebrow">PARALLAX PROTOCOL / LOCAL HOST</p>
-  <h1>Authoritative engine</h1>
-  <p>This is the local API landing page, not the legacy browser game or the future graphical client.</p></header>
-  <section><h2>Service status</h2><p id="status" role="status">Requesting service status…</p>
-  <button id="refresh" type="button">Refresh status</button>
-  <pre id="health" aria-label="Service status response"></pre></section>
-  <section><h2>Validated scenarios</h2><p>Only public scenario metadata is shown.</p>
-  <ul id="scenarios"></ul></section>
-  <section><h2>Saved missions</h2><p>First 25 records, newest first. Resume by requesting the mission's current observation.</p>
-  <ul id="matches"></ul><p id="count"></p></section>
-  <section><h2>API reference</h2>
-  <p>All requests use the authenticated same-origin session. Mutations require the <code>X-SLAI-parallax</code> marker and a JSON body. Read the repository's <code>docs/API.md</code> for request schemas and a complete lifecycle example.</p>
-  <p><a href="/api/v1/health">Health</a> · <a href="/api/v1/scenarios">Scenarios</a> · <a href="/api/v1/matches">Missions</a></p>
+  <header class="masthead">
+    <div><p class="eyebrow">PARALLAX PROTOCOL / LOCAL COMMAND</p><h1>Solo Operations</h1>
+    <p>Maintain the relay array. Trust your instruments cautiously.</p></div>
+    <div><p id="status" role="status" aria-live="polite">Connecting to local host…</p>
+    <button id="refresh" type="button">Refresh server</button></div>
+  </header>
+  <section id="recovery" hidden aria-labelledby="recovery-title">
+    <h2 id="recovery-title">Unconfirmed command</h2><p id="pending-info"></p>
+    <button id="retry" type="button">Retry exact command</button>
+    <p>Mutations stay locked until the same command is acknowledged or definitively rejected.</p>
   </section>
+  <p id="error" role="alert" hidden></p>
+  <section id="home" aria-labelledby="home-title">
+    <h2 id="home-title">Mission control</h2>
+    <form id="create-form"><label for="scenario">Scenario</label>
+      <select id="scenario" required></select><button id="create" type="submit">Start new mission</button></form>
+    <h3>Saved missions</h3><div id="matches"></div>
+    <div class="toolbar"><button id="prev" type="button">Previous</button><span id="count"></span><button id="next" type="button">Next</button></div>
+  </section>
+  <section id="mission" hidden aria-labelledby="mission-title">
+    <div class="toolbar"><button id="home-button" type="button">Mission list</button><h2 id="mission-title"></h2><button id="sync" type="button">Reload mission</button></div>
+    <div id="metrics" class="metrics"></div>
+    <div class="workspace">
+      <div>
+        <section aria-labelledby="network-title"><h3 id="network-title">Relay network</h3>
+          <p>Reported strain/load only. Integrity, status and verification are public. Select a relay to inspect it.</p>
+          <div class="graph-scroll"><svg id="network" viewBox="0 0 640 440" role="group" aria-label="Public relay topology"></svg></div>
+          <div id="relay-detail"></div><div class="table-scroll"><table id="relays"><caption>Relay telemetry</caption></table></div>
+          <div class="table-scroll"><table id="trunks"><caption>Trunk integrity</caption></table></div>
+        </section>
+        <section><h3>Disclosed events</h3><ul id="events"></ul><h3>Faction support</h3><div id="factions"></div></section>
+      </div>
+      <div>
+        <section aria-labelledby="plan-title"><h3 id="plan-title">Action plan</h3>
+          <p id="phase"></p>
+          <label for="operation">Legal single-operation intent</label><select id="operation"></select>
+          <div class="toolbar"><button id="add" type="button">Add operation</button><button id="clear" type="button">Clear draft</button></div>
+          <ol id="draft"></ol><p id="budget"></p>
+          <div class="toolbar"><button id="forecast" type="button">Forecast draft</button><button id="commit" type="button">Commit batch</button></div>
+          <button id="resolve" type="button">Resolve committed round</button>
+          <button id="advance" type="button">Advance to next round</button>
+          <p>Empty batches are valid passes. Commitment cannot be undone. The server validates combined affordability and conflicts.</p>
+        </section>
+        <section><h3>Forecast</h3><div id="projection">No current projection.</div></section>
+        <section><h3>Round review</h3><div id="review"></div></section>
+      </div>
+    </div>
+    <section id="terminal" hidden><h3>Terminal debrief</h3><div id="summary"></div>
+      <div id="frames"></div><button id="more" type="button">Load next debrief page</button>
+      <a id="replay">Download verified private replay</a></section>
+    <section><details><summary>Mission administration</summary><button id="delete" type="button">Delete mission</button><p>Deletion is permanent in the application and cannot remove a locked mission.</p></details></section>
+  </section>
+  <noscript>JavaScript is required to operate this authenticated local client.</noscript>
 </main>
-<script src="/api-console.js" defer></script>
 </body>
 </html>
