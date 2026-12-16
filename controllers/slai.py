@@ -21,6 +21,8 @@ from controllers.protocol import (
 )
 from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, intent_matches, select
 from controllers.transport import WorkerTransport
+from controllers.startup_diagnostics import startup_error_description
+from logs.logger import get_logger
 from utils.slai_runtime import native_slai_root, worker_checkout_allowed
 from utils.runtime_identity import checkout_identity
 from core.observation import Observation, observation_digest
@@ -33,6 +35,7 @@ from utils.pp_errors import (
 POLICY_VERSION = "slai-intent-2/" + SEARCH_VERSION
 WORKER = Path(__file__).with_name("worker.py").resolve()
 PROJECT_ROOT = WORKER.parents[1]
+logger = get_logger("Parallax SLAI Controller")
 
 
 def public_features(obs: Observation, pool: tuple[tuple[Action, ...], ...]) -> dict:
@@ -225,6 +228,7 @@ class SLAIController:
                 self._staging = tempfile.TemporaryDirectory(prefix="parallax-worker-")
                 stage = Path(self._staging.name).resolve()
                 for relative in ("controllers/worker.py", "controllers/protocol.py",
+                                 "controllers/startup_diagnostics.py",
                                  "utils/pp_helpers.py", "utils/pp_errors.py"):
                     target = stage / relative
                     target.parent.mkdir(exist_ok=True)
@@ -249,13 +253,16 @@ class SLAIController:
                 except ValueError as exc:
                     raise ControllerProtocolError("Worker startup response did not match the requested runtime.") from exc
                 if ready["status"] == "error":
-                    raise ControllerDependencyError("Required SLAI agents did not initialize: " + ready["error"])
+                    raise ControllerDependencyError(startup_error_description(ready["error"], ready.get("diagnostic")),
+                                                    details=ready.get("diagnostic"))
                 self.startup_ms = (perf_counter_ns() - started) // 1_000_000
             except OSError as exc:
                 self._stop()
                 raise ControllerDependencyError("SLAI worker could not start.") from exc
             except BaseException:
                 self._stop()
+                if self._diagnostics:
+                    logger.error("SLAI worker startup failed | diagnostic=%s", self._diagnostics)
                 raise
 
     def __call__(self, obs: Observation) -> tuple[Action, ...]:
@@ -298,4 +305,6 @@ class SLAIController:
             except BaseException:
                 self.failures += 1
                 self._stop()
+                if self._diagnostics:
+                    logger.error("SLAI worker decision failed | diagnostic=%s", self._diagnostics)
                 raise

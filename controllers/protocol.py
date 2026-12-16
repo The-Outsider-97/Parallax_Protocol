@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+from controllers.startup_diagnostics import validate_diagnostic
+
 from utils.pp_helpers import (
     canonical_json_bytes, canonical_sha256, decode_canonical_object,
     is_sha256_digest, require_object_fields,
@@ -74,14 +76,18 @@ def valid_runtime_identity(value: object) -> bool:
         re.fullmatch(r"local:[0-9a-f]{40}:[0-9a-f]{64}", value) is not None)
 
 
-def startup_message(revision: str, mode: str, *, error: str | None = None) -> dict:
+def startup_message(revision: str, mode: str, *, error: str | None = None,
+                    diagnostic: dict | None = None) -> dict:
     if not valid_runtime_identity(revision) or mode not in ("reasoning", "full"):
         raise ValueError("Invalid worker startup identity.")
     identity = {"protocol": VERSION, "revision": revision, "mode": mode}
     if error is not None:
         if error not in ("dependency_missing", "initialization_failed"):
             raise ValueError("Invalid worker startup error.")
-        return {**identity, "status": "error", "error": error}
+        return {**identity, "status": "error", "error": error,
+                **({"diagnostic": validate_diagnostic(diagnostic)} if diagnostic is not None else {})}
+    if diagnostic is not None:
+        raise ValueError("A ready worker cannot carry a startup failure diagnostic.")
     return {**identity, "status": "ready",
             "agents": ["reasoning", "planning"] if mode == "full" else ["reasoning"]}
 
@@ -90,7 +96,8 @@ def startup_response(value: dict, revision: str, mode: str) -> dict:
     """Bind a ready/error response to the selected runtime, mode and protocol."""
     if type(value) is not dict:
         raise ValueError("Invalid worker startup response.")
-    expected = startup_message(revision, mode, error=value.get("error") if value.get("status") == "error" else None)
+    expected = startup_message(revision, mode, error=value.get("error") if value.get("status") == "error" else None,
+                               diagnostic=value.get("diagnostic"))
     if value != expected:
         raise ValueError("Worker startup response does not match the requested runtime.")
     return value

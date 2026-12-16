@@ -41,6 +41,17 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     startup_response(bad, SLAI_REVISION, mode)
 
+    def test_startup_diagnostic_binding(self):
+        diagnostic = {"component": "reasoning", "exception": "ModuleNotFoundError",
+                      "missing_module": "pgmpy"}
+        failure = startup_message(SLAI_REVISION, "full", error="dependency_missing",
+                                  diagnostic=diagnostic)
+        self.assertEqual(startup_response(failure, SLAI_REVISION, "full"), failure)
+        with self.assertRaises(ValueError):
+            startup_response({**failure, "diagnostic": {**diagnostic, "missing_module": "/private"}}, SLAI_REVISION, "full")
+        with self.assertRaises(ValueError):
+            startup_message(SLAI_REVISION, "full", diagnostic=diagnostic)
+
     def test_local_runtime_identity_binding(self):
         identity = "local:" + "a" * 40 + ":" + "b" * 64
         ready = startup_message(identity, "full")

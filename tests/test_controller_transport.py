@@ -66,6 +66,7 @@ class WorkerTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             for relative in ("controllers/worker.py", "controllers/protocol.py",
+                             "controllers/startup_diagnostics.py",
                              "utils/pp_helpers.py", "utils/pp_errors.py"):
                 target = stage / relative
                 target.parent.mkdir(exist_ok=True)
@@ -88,6 +89,8 @@ class WorkerTransportTests(unittest.TestCase):
                         reply = startup_response(decode_frame(worker.exchange(None, 3)), SLAI_REVISION, mode)
                         self.assertEqual(reply["status"], "error")
                         self.assertEqual(reply["error"], "dependency_missing")
+                        self.assertEqual(reply["diagnostic"], {"component": "agent_hub",
+                            "exception": "ModuleNotFoundError", "missing_module": "applications.tools.agents"})
                     finally:
                         worker.close()
                     self.assertIn("ModuleNotFoundError", worker.diagnostic_tail())

@@ -30,6 +30,9 @@ def main() -> int:
         revision = sys.argv[2]
         if mode not in ("reasoning", "full") or not valid_runtime_identity(revision):
             return 2
+        from controllers.startup_diagnostics import startup_failure
+        component = "agent_hub"
+        hub = None
         try:
             from applications.tools.agents import AgentHub, AgentSpec
             specs = (
@@ -37,8 +40,11 @@ def main() -> int:
                 AgentSpec("planning", "Planning Agent", "planning_agent", "PlanningAgent", "Feasible strategic intent decomposition"),
             )
             hub = AgentHub(specs)
+            component = "reasoning"
             reasoner = hub.require("reasoning")
+            component = "planning"
             planner = hub.require("planning") if mode == "full" else None
+            component = "reasoning_setup"
             reasoner.rule_engine.auto_weight_adjustment = False
             reasoner.rule_engine.exploration_rate = 0.0
 
@@ -71,6 +77,7 @@ def main() -> int:
             reasoner.add_rule(inference, "parallax_public_evidence", 1.0)
             goal = None
             if planner is not None:
+                component = "planning_setup"
                 from src.agents.planning.planning_types import Task, TaskType
                 methods = []
                 for intent in INTENTS:
@@ -86,10 +93,13 @@ def main() -> int:
                 planner.register_task(goal)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
-            # AgentHub deliberately wraps missing dependencies in DependencyMissing.
-            # Do not place raw exception data or local paths on the protocol.
-            error = "dependency_missing" if isinstance(exc, ImportError) or type(exc).__name__ == "DependencyMissing" else "initialization_failed"
-            write_frame(output, startup_message(revision, mode, error=error))
+            # AgentHub retains the real constructor/import failure as a reason.
+            # Do not call hub.reason() for a component that was not being loaded.
+            reason = hub.reason(component) if hub is not None and component in ("reasoning", "planning") else None
+            if reason:
+                print(f"Parallax startup: {component}: {reason}", file=sys.stderr, flush=True)
+            error, diagnostic = startup_failure(exc, component, reason)
+            write_frame(output, startup_message(revision, mode, error=error, diagnostic=diagnostic))
             return 1
         write_frame(output, startup_message(revision, mode))
         while True:
