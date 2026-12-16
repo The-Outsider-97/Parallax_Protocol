@@ -175,6 +175,17 @@ class BatchTests(EngineFixture):
         with self.assertRaises(MatchStateError):
             resolve_round(begin_round(states[0]), batch)
 
+    def test_stale_same_round_token_precedes_budget_validation(self):
+        original = self.fresh()
+        batch = commit_batch(original, (Action("stabilize", "C4"),))
+        alternate = self.fresh(replace(self.scenario, resources=ZERO))
+        before = state_digest(alternate)
+        self.assertEqual(original.round, alternate.round)
+        self.assertNotEqual(batch.observation_token, observation_digest(observe(alternate)))
+        with self.assertRaises(MatchStateError):
+            resolve_round(alternate, batch)
+        self.assertEqual(state_digest(alternate), before)
+
     def test_calibrated_stabilize_and_audit(self):
         s = self.fresh()
         t = s.scenario.tuning
