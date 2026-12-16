@@ -62,34 +62,45 @@ def canonical_edge(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a < b else (b, a)
 
 
-def _validate_canonical(value: Any, depth: int = 0) -> None:
+def is_utf8_text(value: Any) -> bool:
+    """True only for a string that can be encoded as strict UTF-8."""
+    if type(value) is not str:
+        return False
+    try:
+        value.encode("utf-8", errors="strict")
+    except UnicodeError:
+        return False
+    return True
+
+
+def _validate_json_domain(value: Any, depth: int = 0, *, canonical: bool = True) -> None:
     if depth > MAX_CANONICAL_DEPTH:
-        raise CanonicalEncodingError("Canonical data is nested too deeply.")
+        raise CanonicalEncodingError("JSON data is nested too deeply.")
     kind = type(value)
     if value is None or kind is bool:
         return
     if kind is int:
-        if not -MAX_SAFE_INTEGER <= value <= MAX_SAFE_INTEGER:
+        if canonical and not -MAX_SAFE_INTEGER <= value <= MAX_SAFE_INTEGER:
             raise CanonicalEncodingError("Canonical integer is outside the safe range.")
         return
+    if not canonical and kind is float and math.isfinite(value):
+        return
     if kind is str:
-        try:
-            value.encode("utf-8", errors="strict")
-        except UnicodeError as exc:
-            raise CanonicalEncodingError("Canonical text is not valid UTF-8.") from exc
+        if not is_utf8_text(value):
+            raise CanonicalEncodingError("JSON text is not valid UTF-8.")
         return
     if kind is list:
         for item in value:
-            _validate_canonical(item, depth + 1)
+            _validate_json_domain(item, depth + 1, canonical=canonical)
         return
     if kind is dict:
         for key, item in value.items():
             if type(key) is not str:
                 raise CanonicalEncodingError("Canonical mapping keys must be strings.")
-            _validate_canonical(key, depth + 1)
-            _validate_canonical(item, depth + 1)
+            _validate_json_domain(key, depth + 1, canonical=canonical)
+            _validate_json_domain(item, depth + 1, canonical=canonical)
         return
-    raise CanonicalEncodingError("Canonical data must contain only JSON integer-domain types.")
+    raise CanonicalEncodingError("Unsupported JSON value domain.")
 
 
 def canonical_json_bytes(value: Any) -> bytes:
@@ -100,7 +111,7 @@ def canonical_json_bytes(value: Any) -> bytes:
     List order is preserved; callers explicitly sort semantically unordered
     collections before calling. This is Parallax's encoding, not RFC 8785/JCS.
     """
-    _validate_canonical(value)
+    _validate_json_domain(value)
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
@@ -131,19 +142,34 @@ def _reject_constant(token: str) -> Any:
     raise ValueError("Non-finite JSON constant.")
 
 
+def _parse_json(data: bytes) -> Any:
+    if type(data) is not bytes:
+        raise ValueError("JSON input must be bytes.")
+    try:
+        return json.loads(
+            data.decode("utf-8", errors="strict"),
+            object_pairs_hook=_unique_pairs,
+            parse_float=_finite_float,
+            parse_constant=_reject_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("JSON data is nested too deeply.") from exc
+
+
 def decode_json(data: bytes) -> Any:
     """Strict UTF-8 JSON reader for bounded, data-only inputs.
 
-    Unlike canonical replay data, model parameters may contain finite floats.
-    Reject duplicate object keys and non-finite numeric values. Callers own
-    byte limits, schema validation and domain-specific error translation.
+    Model parameters may contain finite floats and integers outside the
+    canonical safe range. Reject duplicate keys, non-finite numbers, lone
+    surrogates and nesting beyond MAX_CANONICAL_DEPTH. Callers own byte
+    limits, policy schema validation and domain-specific error translation.
     """
-    return json.loads(
-        data.decode("utf-8", errors="strict"),
-        object_pairs_hook=_unique_pairs,
-        parse_float=_finite_float,
-        parse_constant=_reject_constant,
-    )
+    try:
+        value = _parse_json(data)
+        _validate_json_domain(value, canonical=False)
+        return value
+    except CanonicalEncodingError as exc:
+        raise ValueError("Invalid JSON value domain.") from exc
 
 
 def strict_record_id(value: Any, label: str = "id") -> str:
@@ -185,8 +211,8 @@ def decode_canonical_object(data: bytes, *, max_bytes: int) -> dict[str, Any]:
     if type(data) is not bytes or not 0 < len(data) <= max_bytes:
         raise ValueError("JSON body is empty or outside its size limit.")
     try:
-        value = decode_json(data)
-        _validate_canonical(value)
+        value = _parse_json(data)
+        _validate_json_domain(value)
     except (ValueError, RecursionError, CanonicalEncodingError) as exc:
         raise ValueError("Invalid integer-domain JSON.") from exc
     if type(value) is not dict:
@@ -230,6 +256,7 @@ __all__ = [
     "floor_div",
     "round_half_up",
     "canonical_edge",
+    "is_utf8_text",
     "canonical_json_bytes",
     "canonical_sha256",
     "decode_json",
