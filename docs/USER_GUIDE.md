@@ -70,9 +70,13 @@ not probabilities or guaranteed global limits; subsequent projected rounds
 pass and undisclosed events remain unknown. Forecasts are invalidated when
 the draft changes or the mission reloads.
 
-Commit batch locks the exact batch. It cannot be undone. Resolve committed
-round executes it once. Inspect the public round review and select Advance
-to next round when available. Resolve and advance are distinct operations.
+Commit batch locks the exact batch. It cannot be undone. Resolve and advance
+executes the committed round and proceeds to planning only after the exact
+review revision has been acknowledged. Resolve and review retains the separate
+review step; select Advance to next round when available. The host still
+performs distinct operations with separate receipts. If a response is lost,
+retry the pending command before proceeding; no additional command is sent
+while a response is uncertain.
 The client never computes game physics, resource income, legal action
 enumeration, terminal outcomes or rankings.
 
