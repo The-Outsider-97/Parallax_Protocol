@@ -1,0 +1,195 @@
+"""Headless comparative controller benchmark; no competitive UI or training.
+
+Runs the authoritative engine and verifies replay for each arm. External worker
+failures remain failures and never receive synthetic outcomes or NPC scores.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import platform
+from statistics import median
+
+from controllers.npc import (
+    POLICY_VERSION as NPC_VERSION, highest_strain, combined, investigative, lookahead,
+)
+from controllers.protocol import SLAI_REVISION
+from controllers.search import SEARCH_VERSION, forecast_only
+from controllers.slai import POLICY_VERSION as SLAI_VERSION, SLAIController
+from core.scenario import load_scenario
+from core.state import RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
+from services.evaluation import evaluate
+from utils.pp_errors import PPError, StateInvariantError
+
+BASELINES = {
+    "highest-strain": (highest_strain, NPC_VERSION),
+    "combined": (combined, NPC_VERSION),
+    "investigative": (investigative, NPC_VERSION),
+    "lookahead": (lookahead, NPC_VERSION),
+    "forecast-only": (forecast_only, SEARCH_VERSION),
+}
+SLAI_ARMS = {"slai-reasoning": "reasoning", "slai-full": "full"}
+ARMS = tuple(BASELINES) + tuple(SLAI_ARMS)
+
+
+def run_arm(scenario, arm: str, *, python: Path | None, checkout: Path | None,
+            startup_timeout: float, decision_timeout: float, output: Path | None,
+            repetition: int) -> dict:
+    evidence = []
+    worker = None
+    try:
+        if arm in BASELINES:
+            policy, version = BASELINES[arm]
+            run = evaluate(scenario, policy, policy_id=arm, policy_version=version, profile=True)
+        else:
+            if python is None or checkout is None:
+                raise ValueError("SLAI interpreter and checkout are required.")
+            worker = SLAIController(python=python, checkout=checkout, mode=SLAI_ARMS[arm],
+                                    startup_timeout=startup_timeout, decision_timeout=decision_timeout)
+            with worker:
+                def policy(obs):
+                    actions = worker(obs)
+                    if worker.last_decision is None:
+                        raise StateInvariantError("SLAI decision has no evidence.")
+                    evidence.append(worker.last_decision)
+                    return actions
+                run = evaluate(scenario, policy, policy_id=arm, policy_version=SLAI_VERSION, profile=True)
+            expected = ("reasoning", "planning") if arm == "slai-full" else ("reasoning",)
+            if (len(evidence) != run.result.completed_rounds
+                    or any(d.agents != expected for d in evidence)):
+                raise StateInvariantError("SLAI agent execution evidence is incomplete.")
+        row = {"status": "completed", "repetition": repetition,
+               "result": to_primitive(run.result), "timings_ns": dict(run.timings_ns)}
+        if worker is not None:
+            row["agent_evidence"] = {
+                "startup_ms": worker.startup_ms,
+                "decisions": worker.decisions,
+                "failures": worker.failures,
+                "timeouts": worker.timeouts,
+                "worker_ms_median": median(d.worker_ms for d in evidence),
+                "worker_ms_max": max(d.worker_ms for d in evidence),
+                "search_ms_median": median(d.search_ms for d in evidence),
+                "search_ms_max": max(d.search_ms for d in evidence),
+                "agent_calls": {key: sum(key in d.agents for d in evidence) for key in expected},
+                "intent_matches": sum(
+                    bool(d.actions) if d.intent != "hold" else not d.actions for d in evidence
+                ),
+                "decisions_evidence": [to_primitive(d) for d in evidence],
+            }
+        if output is not None:
+            (output / f"{scenario.id}.{arm}.{repetition}.replay.json").write_bytes(run.replay)
+        return row
+    except (PPError, OSError, ValueError, RuntimeError) as exc:
+        # A partial trace is diagnostic evidence, not a completed game.
+        return {"status": "failed", "repetition": repetition, "error_type": type(exc).__name__,
+                "error_code": getattr(exc, "code", "controller_benchmark_failure"),
+                "decisions_completed": len(evidence),
+                "timeouts": worker.timeouts if worker is not None else 0}
+    finally:
+        if worker is not None:
+            worker.close()
+            if output is not None:
+                tail = worker.diagnostic_tail()
+                if tail:
+                    (output / f"{scenario.id}.{arm}.{repetition}.worker.log").write_text(
+                        tail, encoding="utf-8")
+
+
+def compare(rows: dict[str, list[dict]], repeat: int) -> dict:
+    """Paired ranking comparisons, no invented probabilities or pooled seeds."""
+    completed = {arm: all(row["status"] == "completed" for row in runs) and len(runs) == repeat
+                 for arm, runs in rows.items()}
+    repeatable = {
+        arm: (len({(r["result"]["state_sha256"], r["result"]["replay_sha256"])
+                    for r in runs}) == 1 if completed[arm] and repeat >= 2 else None)
+        for arm, runs in rows.items()
+    }
+    comparisons = {}
+    for agent in SLAI_ARMS:
+        if agent not in rows:
+            continue
+        for baseline in BASELINES:
+            if baseline not in rows:
+                continue
+            if not (completed[agent] and completed[baseline]):
+                comparisons[f"{agent}_vs_{baseline}"] = {"status": "incomplete"}
+                continue
+            pairs = zip(rows[agent], rows[baseline], strict=True)
+            wins = ties = losses = 0
+            for left, right in pairs:
+                a, b = tuple(left["result"]["ranking"]), tuple(right["result"]["ranking"])
+                if a > b:
+                    wins += 1
+                elif a == b:
+                    ties += 1
+                else:
+                    losses += 1
+            comparisons[f"{agent}_vs_{baseline}"] = {"status": "completed", "wins": wins,
+                                                        "ties": ties, "losses": losses}
+    return {"completed": completed, "repeatable": repeatable, "paired_rankings": comparisons,
+            "scope": "Repeated deterministic scenarios are not independent statistical samples."}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", action="append", help="Repeat to compare multiple frozen scenarios")
+    parser.add_argument("--config", type=Path, help="Independent scenario catalog for holdout experiments")
+    parser.add_argument("--arm", action="append", choices=ARMS)
+    parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--slai-python", type=Path)
+    parser.add_argument("--slai-checkout", type=Path)
+    parser.add_argument("--startup-timeout", type=float, default=120)
+    parser.add_argument("--decision-timeout", type=float, default=30)
+    parser.add_argument("--output", type=Path, help="New private directory for actual replays and diagnostics")
+    parser.add_argument("--require-improvement", action="store_true",
+                        help="Require full SLAI to outrank naive and forecast-only on every selected advanced scenario")
+    args = parser.parse_args(argv)
+    arms = tuple(dict.fromkeys(args.arm or ARMS))
+    scenarios = tuple(dict.fromkeys(args.scenario or ("kappa-01", "kappa-02")))
+    if not 1 <= args.repeat <= 20 or not 1 <= len(scenarios) <= 100:
+        parser.error("Use 1–20 repetitions and 1–100 scenarios.")
+    if any(arm in SLAI_ARMS for arm in arms) and not (args.slai_python and args.slai_checkout):
+        parser.error("SLAI arms require --slai-python and --slai-checkout.")
+    if any(not 0 < value <= 600 for value in (args.startup_timeout, args.decision_timeout)):
+        parser.error("Timeouts must be in (0, 600] seconds.")
+    if args.require_improvement and not {"slai-full", "highest-strain", "forecast-only"} <= set(arms):
+        parser.error("Improvement gate requires slai-full, highest-strain and forecast-only.")
+    catalog = [load_scenario(s, args.config) for s in scenarios]
+    if args.require_improvement and not any(s.qualification_profile == "advanced" for s in catalog):
+        parser.error("Improvement gate requires at least one advanced scenario.")
+    if args.output is not None:
+        args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
+    results = []
+    for scenario in catalog:
+        rows = {arm: [run_arm(scenario, arm, python=args.slai_python, checkout=args.slai_checkout,
+                              startup_timeout=args.startup_timeout, decision_timeout=args.decision_timeout,
+                              output=args.output, repetition=i)
+                      for i in range(1, args.repeat + 1)] for arm in arms}
+        comparison = compare(rows, args.repeat)
+        results.append({"scenario": scenario.id, "scenario_sha256": scenario_digest(scenario),
+                        "qualification_profile": scenario.qualification_profile,
+                        "arms": rows, "comparison": comparison})
+    complete = all(all(s["comparison"]["completed"].values()) for s in results)
+    repeatable = all(value is True for s in results for value in s["comparison"]["repeatable"].values())
+    advanced = [s for s in results if s["qualification_profile"] == "advanced"]
+    improved = bool(advanced) and all(
+        all(s["comparison"]["paired_rankings"].get("slai-full_vs_" + arm, {}).get("wins") == args.repeat
+            for arm in ("highest-strain", "forecast-only"))
+        for s in advanced
+    )
+    report = {"benchmark_version": 1, "rules_version": RULES_VERSION, "schema_version": SCHEMA_VERSION,
+              "slai_revision": SLAI_REVISION if any(arm in SLAI_ARMS for arm in arms) else None,
+              "python": platform.python_version(), "system": platform.system(),
+              "repeat": args.repeat, "all_completed": complete, "all_repeated_identically": repeatable,
+              "advanced_strict_improvement_observed": improved, "scenarios": results,
+              "scope": "Exact frozen scenarios only; no training or generalization claim."}
+    raw = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    if args.output is not None:
+        (args.output / "report.json").write_text(raw + "\n", encoding="utf-8")
+    print(raw)
+    return 0 if complete and (not args.require_improvement or (repeatable and improved)) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

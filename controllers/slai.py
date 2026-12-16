@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
+import signal
 from threading import RLock, Thread
 from time import perf_counter_ns
 from uuid import uuid4
@@ -141,13 +142,26 @@ class SLAIController:
         except (OSError, ValueError):
             return
 
-    def _stop(self) -> None:
+    def _stop(self, *, graceful: bool = False) -> None:
         process, self._process = self._process, None
         self._closed = True
         if process is None:
             return
-        if process.poll() is None:
-            process.kill()
+        if graceful and process.poll() is None:
+            process.stdin.close()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            if os.name == "posix":
+                # Kill the dedicated process group, including any descendants
+                # that inherited pipe handles. Never signal the game host.
+                os.killpg(process.pid, signal.SIGKILL)
+            elif process.poll() is None:
+                process.kill()
+        except ProcessLookupError:
+            pass
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired as exc:
@@ -160,7 +174,11 @@ class SLAIController:
 
     def close(self) -> None:
         with self._lock:
-            self._stop()
+            self._stop(graceful=True)
+
+    def diagnostic_tail(self) -> str:
+        """Local operator diagnostics only; never part of a decision response."""
+        return b"".join(list(self._stderr)).decode("utf-8", errors="replace")
 
     def __enter__(self):
         self.start()
@@ -178,7 +196,12 @@ class SLAIController:
         def io():
             try:
                 if data is not None:
-                    process.stdin.write(data)
+                    remaining = memoryview(data)
+                    while remaining:
+                        n = process.stdin.write(remaining)
+                        if not n:
+                            raise OSError("Worker pipe closed.")
+                        remaining = remaining[n:]
                     process.stdin.flush()
                 result.put((True, read_frame(process.stdout)))
             except (OSError, ValueError) as exc:
@@ -219,7 +242,8 @@ class SLAIController:
                 self._process = subprocess.Popen(
                     [str(self.python), "-I", "-u", str(WORKER), str(self.checkout)],
                     cwd=self.checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, shell=False,
+                    stderr=subprocess.PIPE, shell=False, bufsize=0,
+                    start_new_session=(os.name == "posix"),
                 )
                 self._stderr_thread = Thread(target=self._drain_stderr, args=(self._process,),
                                              name="parallax-slai-stderr", daemon=True)
