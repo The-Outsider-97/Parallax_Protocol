@@ -62,6 +62,8 @@ def main():
                     expect(page.locator("#mission")).to_be_visible()
                     expect(page.locator("#commit")).to_be_enabled()
                     assert app.check_storage()["missions"] == 1
+                    expect(page.locator("#goals li")).to_have_count(4)
+                    expect(page.locator("#goals")).to_contain_text("True stability")
                     expect(page.locator("#network .relay")).to_have_count(6)
                     expect(page.locator("#relays tbody tr")).to_have_count(6)
                     expect(page.locator("#trunks tbody tr")).to_have_count(6)
@@ -72,6 +74,8 @@ def main():
                     # select by the visible label generated from the actual API.
                     option = page.locator("#operation option").filter(has_text=re.compile(r"^audit · C4 ·")).first
                     page.locator("#operation").select_option(value=option.get_attribute("value"))
+                    expect(page.locator("#operation-help")).to_contain_text("verify")
+                    expect(option).to_contain_text("bandwidth")
                     page.locator("#add").click()
                     expect(page.locator("#draft")).to_contain_text("audit · C4")
                     page.reload()
@@ -102,6 +106,8 @@ def main():
                         page.locator("#resolve").click()
                     expect(page.locator("#terminal")).to_be_visible()
                     expect(page.locator("#summary")).to_contain_text("true stability")
+                    expect(page.locator("#summary")).to_contain_text("Stability streak:")
+                    expect(page.locator("#summary")).to_contain_text("No service shortfall:")
                     expect(page.locator("#frames details").first).to_be_visible()
                     expect(page.locator("#sync")).to_be_enabled()
                     while page.locator("#more").is_enabled():
