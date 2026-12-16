@@ -10,7 +10,9 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Development status:** playable single-scenario HTML prototype; final target architecture and gameplay specification defined in this README. The complete specification is not yet implemented or production-validated. Proposed numerical parameters are subject to balance verification.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental, self-contained browser prototype at [`src/client/index.html`](src/client/index.html), with a Python/TypeScript scaffold and foundational utility modules. The normative target described here is not a claim that the Python engine, controllers, competitive modes, or balance are implemented. Numeric tuning remains provisional.
+
+**Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). The user guide is reserved at `docs/USER_GUIDE.md` and is not yet populated.
 
 ## Contents
 
@@ -632,48 +634,100 @@ SvS provides comparative training and self-play data; NvS measures performance a
 
 ## 15. Technical architecture
 
-The standalone HTML prototype establishes a useful proof of concept. The target production implementation should use a Python authoritative engine compatible with SLAI and Chronos integration patterns, with a replaceable frontend. This is a proposed architecture, not the current repository layout.
+This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype is the only currently runnable game; most other application modules are scaffolds. The authoritative Python engine is the target architecture, not a second functioning implementation.
 
 ```text
-parallax/
-├── core/
-│   ├── rules.py          # Authoritative validation and transition entry point
-│   ├── state.py          # Versioned state contracts
-│   ├── actions.py        # Action definitions and batch interactions
-│   ├── network.py        # Graph, propagation and load accounting
-│   ├── economy.py        # Resources, slots and costs
-│   ├── factions.py       # Trust, leverage and agreements
-│   ├── observation.py    # Public disclosure and telemetry
-│   └── scenario.py       # Scenario schema and loading
+Parallax_Protocol/
+├── api/                      # Reserved transport/API package
+├── app/                      # Reserved application entry/lifecycle
+├── assets/logo.svg
+├── configs/parallax_config.yaml
 ├── controllers/
-│   ├── base.py           # Shared observation-to-action interface
-│   ├── player.py
+│   ├── base.py
 │   ├── npc.py
+│   ├── player.py
 │   └── slai.py
+├── core/
+│   ├── actions.py
+│   ├── economy.py
+│   ├── factions.py
+│   ├── network.py
+│   ├── observation.py
+│   ├── rules.py               # Target authoritative rules entry point
+│   ├── scenario.py
+│   └── state.py
+├── data/tactics.json
+├── docs/                      # Research library, research register, user guide
+├── models/manifest.json
 ├── services/
-│   ├── match.py          # Round and match lifecycle
-│   ├── forecast.py       # Hypothetical simulation through core rules
-│   ├── replay.py         # Save/resume, canonical history and verification
-│   └── evaluation.py     # Headless benchmarks and metrics
-├── scenarios/
-├── configs/
-├── ui/
+│   ├── evaluation.py
+│   ├── forecast.py
+│   ├── match.py
+│   └── replay.py
+├── src/client/
+│   ├── api.ts
+│   ├── app.ts
+│   ├── index.html             # Existing playable prototype
+│   ├── logic.ts
+│   ├── main.ts
+│   ├── startup.ts
+│   ├── style.css
+│   └── types.ts
 ├── tests/
-├── README.md
-└── RULES.md
+├── tests_ts/
+├── utils/
+│   ├── config_loader.py
+│   ├── model_loader.py
+│   ├── pp_errors.py
+│   └── pp_helpers.py
+├── LICENSE
+└── README.md
 ```
 
-The structure is a responsibility map, not a requirement to create empty modules. Keep the implementation compact and consistent with existing repository conventions; split modules only where a genuine responsibility or testing boundary warrants it. Inspect the actual codebase before adopting paths or dependencies.
+The Python entry point for gameplay must be `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established.
 
-`rules.py` is the authoritative gameplay entry point. Specialized modules implement supporting mechanics but do not establish competing rule systems. The frontend submits commands and renders observations and forecasts; it does not independently decide authoritative outcomes. For browser-only offline play, either use a shared compiled/runtime implementation or maintain strict cross-runtime conformance against the authoritative specification before claiming equivalence.
+### 15.1 Shared SLAI infrastructure
 
-### 15.1 Contracts and lifecycle
+The reference implementation for these utilities is the maintained SLAI branch **SLAI-v.2.5**, commit [c8c30da](https://github.com/The-Outsider-97/SLAI/commit/c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e) (15 December 2026). It was newer than SLAI main at the time of this revision. Recheck maintained branches when updating integration.
+
+| Utility | Responsibility | Reused infrastructure |
+| --- | --- | --- |
+| `utils/pp_errors.py` | Domain-specific errors with stable codes, shared HTTP status and serialization | `applications.tools.errors.AppError` and typed subclasses |
+| `utils/pp_helpers.py` | Integer arithmetic, undirected trunk identity, deterministic JSON/digests, strict data JSON decoding | Standard library; Parallax error hierarchy |
+| `utils/config_loader.py` | Default YAML path and agent-compatible facade | `src.utils.configuration.ConfigBinding`, `bind_config`, `logs.logger.get_logger` |
+| `utils/model_loader.py` | Versioned local manifest, exact artifact selection, size/digest checks, immutable verified bytes | Parallax helper and error modules; standard library |
+
+Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. No installed backend, live SLAI controller or standalone Python runtime is claimed.
+
+### 15.2 Configuration contract
+
+The default path is `configs/parallax_config.yaml`, resolved relative to the utility module rather than the current working directory. The facade exposes the same API as the Control and Prediction subsystem loaders: `resolve_config_path`, `load_global_config`, `reload_config`, `clear_config_cache`, `get_config_cache_info`, and `get_config_section`.
+
+The canonical repository owns safe YAML parsing, duplicate-key checks, cache freshness and defensive copying. Native configuration exceptions are preserved; domain-specific required fields and ranges are validated by their owners. No fallback parser or hidden default values are introduced. The YAML is currently a placeholder, so the shared loader can return only bookkeeping metadata; this is not a complete or valid game configuration. Populate the configuration schema as the rules are implemented.
+
+At match creation, validate and freeze the effective rules/scenario/controller values. Exclude machine-local bookkeeping such as `__config_path__` from replay identity. Never allow cache refresh or administrative reload to change a match already in progress.
+
+### 15.3 Model artifact contract
+
+`models/manifest.json` is currently a placeholder; no trained model is shipped or selected. The local loader accepts a version-1 manifest with exactly `schema_version` and `models`. Each entry contains an exact ID, version, format, relative path, SHA-256, byte length and versioned controller compatibility contract.
+
+Illustrative schema only (a valid empty inventory; not a trained model):
+
+```json
+{"schema_version": 1, "models": []}
+```
+
+An actual entry must have all seven fields: `id`, `version`, `format` (json, safetensors or onnx), `path`, `sha256`, `size_bytes`, `contract`. Model identities and contracts are portable non-empty tokens, paths must stay inside the manifest directory, and exact versions are required. No implicit latest-model selection, remote fetching, pickle/joblib loading, arbitrary import, automatic inference or silent fallback is performed. Binary formats are integrity-checked opaque bytes; an explicitly approved controller backend must validate and interpret them. JSON data is strictly decoded and must have an object root; controller-level schema checks are still required.
+
+A registry freezes the manifest and supplies immutable verified artifact bytes. SHA-256 verifies consistency with trusted metadata, not the authenticity of metadata; the release manifest and its directory must be protected from untrusted writers. Record manifest and artifact digests in authorized evaluation/replay provenance. Defaults bound the manifest to 1 MiB and artifacts to 64 MiB (caller-configurable artifact limit). A missing or malformed manifest fails explicitly; no pretend default model.
+
+### 15.4 Contracts and lifecycle
 
 Version scenario, state, observation, action-batch, match-result and replay schemas. Validate externally supplied payloads and scenario definitions at their boundaries, including IDs, integer domains, capacities, topology, event schedules and supported rules versions.
 
-A controller's submitted batch binds to a specific match, participant, round, observation version and commitment state. The match service rejects stale, duplicate, unauthorized and out-of-phase commands without exposing hidden state. Accepted commitments are immutable during resolution. Retry or reconnection must not execute a round or consume resources twice.
+A submitted batch binds to a specific match, participant, round, observation version and commitment state. Reject stale, duplicate, unauthorized and out-of-phase commands without exposing hidden state. Accepted commitments are immutable during resolution. Retry or reconnection must not execute a round or consume resources twice.
 
-Authoritative state and hidden scenario data must remain in trusted storage for competitive online matches. A single client-side HTML file is not a security boundary against inspecting hidden data. Local solo play may rely on player trust, but competitive PvP or externally controlled matches require an authoritative host and per-participant disclosure enforcement. Optional player-vs-SLAI offline deployment must still enforce the controller API's information contract.
+Authoritative state and hidden scenario data stay in trusted storage for competitive online matches. The HTML prototype is not a security boundary. Competitive PvP and externally controlled matches require an authoritative host and per-participant disclosure enforcement. Local player-vs-SLAI must also enforce the controller observation contract.
 
 ## 16. Determinism and integrity contract
 
@@ -703,7 +757,7 @@ round_half_up(n, d) = (2 × n + d) // (2 × d)
 
 Signed divisions, if needed, must specify their rounding direction and be covered by fixtures. Do not replace rounding of a complement with the complement of a rounded quantity without checking half-tie behavior. Bound intermediate values to supported safe integer ranges for cross-runtime implementations.
 
-Use canonical serialization with documented object-key ordering, stable identifiers and explicit ordering for each collection. Preserve meaningful sequence order in histories; canonicalize only semantically unordered collections. Include rules and schema versions in replay identity. Hash canonical bytes using a documented algorithm, such as SHA-256, with test vectors shared across supported runtimes.
+Use canonical serialization with documented object-key ordering, stable identifiers and explicit ordering for each collection. The initial Python helper uses strict integer-domain JSON, Unicode code-point key ordering, UTF-8, compact separators and SHA-256; it preserves list order, rejects floats and unsafe integers, and is not RFC 8785/JCS. Cross-runtime conformance must be demonstrated, especially for Unicode and numeric-looking keys. Preserve meaningful sequence order in histories; canonicalize only semantically unordered collections. Include rules and schema versions in replay identity. Hash canonical bytes using a documented algorithm, such as SHA-256, with test vectors shared across supported runtimes.
 
 Replay records contain the full initial scenario snapshot, accepted batches, relevant controller configuration, version metadata and authoritative verification data. Private state and hashes stay within authorized storage until permitted disclosure. Cosmetic UI state and nondeterministic debug metadata do not affect authoritative hashes. Full replay equivalence must include semantically meaningful pending effects and outcomes, not merely the final score.
 
@@ -753,9 +807,17 @@ Measure headless simulation throughput, observation and forecast costs, controll
 
 ### 18.1 Current implementation versus target
 
-The supplied playable `index(1).html` contains a six-relay, twelve-round Sector Kappa scenario, eight actions, three resources, three factions, simultaneous propagation, telemetry distortion, forecasts, a debrief and a four-policy self-check harness. The separate supplied JavaScript patch proposes Quarantine, Overhaul, demand ramping, combinations and other changes; it is not the same as the runnable HTML and is not an implemented release.
+| Component | Current repository status |
+| --- | --- |
+| `src/client/index.html` | Playable six-relay, twelve-round Sector Kappa prototype with eight original actions, three resources, three factions, simultaneous propagation, telemetry, forecasts, a debrief and four-policy self-check harness. Known information, conservation, legality and balance defects remain. |
+| `core/`, `controllers/`, `services/`, `api/`, `app/` | Python scaffold; no authoritative Python gameplay engine, live SLAI match orchestration or functioning API. |
+| `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no TypeScript application/build established. |
+| `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader; independent from gameplay implementation. |
+| `configs/parallax_config.yaml`, `models/manifest.json`, `data/tactics.json` | Placeholder data; no validated runtime game settings, model or tactics inventory. |
+| `docs/` | Research register and 18 existing academic PDFs; user guide reserved. |
+| PvN, PvS, NvS, SvS, PvP | Target modes, not currently playable integrations. |
 
-The design in this README supersedes conflicting assumptions in the earlier concept README and patch proposal. It does not assert that the changes have been applied. No repository migration, SLAI connection, multiplayer support or production validation is implied by this documentation.
+The earlier supplied JavaScript patch proposes Quarantine, Overhaul, demand ramping, combinations and additional mechanics; these are not part of the current browser prototype. The normative target in this README remains the design specification. Neither the previous baseline audit nor utility implementation certifies scenario solvability, cross-platform determinism or production readiness.
 
 ### 18.2 Priority roadmap
 
@@ -772,15 +834,33 @@ Correctness takes precedence over expansion. Do not add a new operation, resourc
 
 ## 19. Running the prototype
 
-The supplied HTML is self-contained and can be opened locally in a modern browser. To serve it from its containing directory:
+Clone the official repository:
 
 ```bash
-python -m http.server 8000
+git clone https://github.com/The-Outsider-97/Parallax_Protocol.git
+cd Parallax_Protocol
+python -m http.server 8000 --bind 127.0.0.1
 ```
 
-For the supplied filename, open `http://localhost:8000/index%281%29.html`. If the file is renamed to `index.html` in the repository, open `http://localhost:8000/index.html` instead.
+Open [http://127.0.0.1:8000/src/client/index.html](http://127.0.0.1:8000/src/client/index.html), or open the HTML file directly in a modern browser. Stop the local static server with Ctrl+C. This does not start a Python gameplay service. The browser prototype has **RUN SELF-CHECK** and **RESTART SCENARIO** controls; the self-check is a balance diagnostic, not proof of correctness.
 
-The prototype includes **RUN SELF-CHECK** and **RESTART SCENARIO** controls. Its existing forecasts, legality checks and balance have known limitations; the prototype is not a secure competitive host. No Python engine installation command, dependency lockfile, SLAI launch command or production deployment procedure is specified here because those components have not been established in the supplied implementation. Add verified instructions once the corresponding software exists.
+### 19.1 Python utility development
+
+Use Python 3.10+ and an importable compatible SLAI checkout with its declared dependencies (including PyYAML) installed according to that checkout's instructions. For example, with Parallax as the working directory, add the SLAI repository root to the Python module search path before importing `utils`:
+
+```bash
+# POSIX shell; replace the example path with the actual SLAI checkout.
+export PYTHONPATH="/path/to/SLAI${PYTHONPATH:+:$PYTHONPATH}"
+python -m unittest discover -s tests -p 'test_*.py'
+```
+
+```powershell
+# PowerShell; replace the example path with the actual SLAI checkout.
+$env:PYTHONPATH = "G:\\GAIA\\AI\\SLAI;$env:PYTHONPATH"
+python -m unittest discover -s tests -p 'test_*.py'
+```
+
+The utility tests exercise shared-error inheritance, integer/canonical helpers, configuration binding and temporary model fixtures. They are not gameplay, integration or performance tests. There is no Parallax-specific dependency lockfile, Python launcher or deployment command yet; add verified commands when those components exist.
 
 ## 20. Contributing and licensing
 
@@ -788,7 +868,7 @@ Contributions should preserve the design principles and authoritative rules cont
 
 Maintain `README.md` as the project's design and orientation document. Once the production engine exists, maintain a versioned `RULES.md` and machine-readable scenario/action schemas for exact implemented semantics. Keep these aligned through tests and review. Resolve discrepancies explicitly rather than allowing documentation, UI and engine behavior to diverge.
 
-Licensing must follow the actual repository license. The supplied concept documentation refers to its parent repository's license; no standalone Parallax license was verified. Do not assume or declare a particular open-source license until the repository owner establishes it.
+The project is licensed under the [MIT License](LICENSE), copyright (c) 2026 J.E. Remy. Third-party academic PDFs and dependencies retain their respective licenses and copyright; the MIT license does not grant rights to redistribute those works. Review the [research register](docs/RESEARCH.md) and provenance before distributing them.
 
 ---
 
