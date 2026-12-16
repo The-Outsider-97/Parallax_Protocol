@@ -303,6 +303,22 @@ def average_trust(factions: tuple[Faction, ...]) -> int:
     return round_half_up(sum(f.trust for f in factions), len(factions))
 
 
+def classify_outcome(tuning: Tuning, round_no: int, rounds: int, collapse_offline: int,
+                     stability: int, offline: int, trusts: tuple[int, ...],
+                     delivered: int, demand: int) -> str:
+    """Single outcome predicate shared by resolution and integrity checks."""
+    if stability <= 0 or offline >= collapse_offline or all(
+        trust <= tuning.hostile_trust for trust in trusts
+    ):
+        return "collapse"
+    if round_no < rounds:
+        return "active"
+    if (stability >= tuning.victory_stability and offline == 0 and delivered >= demand
+            and all(trust > tuning.hostile_trust for trust in trusts)):
+        return "victory"
+    return "complete"
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise StateInvariantError(message)
@@ -403,6 +419,13 @@ def assert_invariants(state: GameState) -> None:
         keys = tuple(item.action.key for item in h.actions)
         _require(keys == tuple(sorted(set(keys))) and len(keys) <= s.max_slots,
                  "Noncanonical historical action batch.")
+        # A completed record cannot be followed by further gameplay after
+        # collapse or deadline. Reconcile the outcome of every historical round.
+        result = classify_outcome(t, h.round, s.rounds, s.collapse_offline,
+                                  h.stability, h.offline, tuple(v for _, v in h.faction_trust),
+                                  h.delivered, h.demand)
+        expected = state.outcome if state.phase == "terminal" and h.round == state.last_completed else "active"
+        _require(result == expected, "Historical outcome differs from mission lifecycle.")
         due = sorted(events_by_round.get(h.round, ()), key=lambda event: event.id)
         _require(tuple(item.id for item in h.events) == tuple(event.id for event in due),
                  "Event execution round or order mismatch.")
@@ -429,6 +452,15 @@ def assert_invariants(state: GameState) -> None:
         _require(last.stability == true_stability(state.relays)
                  and last.offline == sum(r.offline for r in state.relays),
                  "Resolved network summary mismatch.")
+        # Local import avoids a module initialization cycle; these helpers
+        # already own the public reading and service definitions.
+        from .network import delivered_service
+        from .observation import readings, discrepancy
+        visible = readings(state.relays, t, state.round)
+        _require(last.delivered == delivered_service(state.relays, t, state.round)
+                 and last.readings == visible
+                 and last.discrepancy == discrepancy(state.relays, visible),
+                 "Resolved service or telemetry differs from history.")
     expected_trust = (state.history[-1].faction_trust if state.history else
                       tuple((f.id, f.trust) for f in s.factions))
     _require(tuple((f.id, f.trust) for f in state.factions) == expected_trust,

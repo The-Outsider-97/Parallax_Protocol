@@ -85,6 +85,21 @@ def validate_batch(observation: Observation, actions: Any) -> LockedBatch:
     return _validate_batch(observation, actions, _validation_context(observation))
 
 
+def validate_locked_batch(observation: Observation, batch: LockedBatch) -> LockedBatch:
+    """Check snapshot identity before revalidating its canonical commitment."""
+    if observation.phase != "planning" or type(batch) is not LockedBatch:
+        raise MatchStateError("A planning snapshot and locked batch are required.")
+    if type(batch.round) is not int or batch.round != observation.round:
+        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    context = _validation_context(observation)
+    if batch.observation_token != context.token:
+        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    expected = _validate_batch(observation, batch.actions, context)
+    if batch != expected:
+        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    return expected
+
+
 def _validate_batch(observation: Observation, actions: Any, context: _ValidationContext) -> LockedBatch:
     """Validate only against public data. Never consult authoritative hidden state.
 

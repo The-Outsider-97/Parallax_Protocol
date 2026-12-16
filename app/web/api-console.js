@@ -19,7 +19,10 @@ const clear = (id, text) => $(id).replaceChildren(el("p", text));
 let view = null, draft = [], pending = null, busy = false, offset = 0, total = 0, selected = null, nextFrame = 1;
 let storageReady = true;
 
-function saved(name) { return JSON.parse(sessionStorage.getItem(name) || "null"); }
+function saved(name) {
+  const raw = sessionStorage.getItem(name);
+  return raw === null ? null : JSON.parse(raw);
+}
 function save(name, value) {
   if (value === null) sessionStorage.removeItem(name);
   else sessionStorage.setItem(name, JSON.stringify(value));
@@ -27,21 +30,50 @@ function save(name, value) {
 function error(message) { $("error").hidden = !message; $("error").textContent = message || ""; }
 function missionPath(id) { return "/matches/" + encodeURIComponent(id); }
 const isId = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const fieldsOf = value => Object.keys(value).sort().join(",");
+function actionRecord(action) {
+  return isObject(action) && typeof action.kind === "string" &&
+    Object.keys(action).every(k => ["kind","target","destination"].includes(k)) &&
+    ["target","destination"].every(k => !(k in action) || action[k] === null || typeof action[k] === "string");
+}
 function pendingRecord(value) {
   if (value === null) return null;
-  if (!value || typeof value !== "object" || !value.body || !isId(value.body.request_id)) throw new Error("Invalid retry record.");
+  if (!isObject(value) || fieldsOf(value) !== "body,method,path" ||
+      typeof value.path !== "string" || typeof value.method !== "string" ||
+      !isObject(value.body) || !isId(value.body.request_id)) throw new Error("Invalid retry record.");
   const match = /^\/matches\/([0-9a-f]{32})(?:\/(commit|resolve|advance))?$/.exec(value.path);
-  const fields = Object.keys(value.body).sort().join(",");
+  const fields = fieldsOf(value.body);
   if (value.path === "/matches" && value.method === "POST" && fields === "request_id,scenario_id" &&
-      typeof value.body.scenario_id === "string") return value;
-  if (!match || !Number.isInteger(value.body.revision) || value.body.revision < 0) throw new Error("Invalid retry record.");
+      typeof value.body.scenario_id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value.body.scenario_id)) return value;
+  if (!match || !Number.isSafeInteger(value.body.revision) || value.body.revision < 0) throw new Error("Invalid retry record.");
   if (!match[2] && value.method === "DELETE" && fields === "confirm,request_id,revision" && value.body.confirm === true) return value;
   if (value.method !== "POST") throw new Error("Invalid retry record.");
   if (match[2] === "commit" && fields === "actions,observation_token,request_id,revision" &&
-      Array.isArray(value.body.actions) && typeof value.body.observation_token === "string" &&
+      Array.isArray(value.body.actions) && value.body.actions.every(actionRecord) &&
+      typeof value.body.observation_token === "string" &&
       /^[0-9a-f]{64}$/.test(value.body.observation_token)) return value;
   if (["resolve","advance"].includes(match[2]) && fields === "request_id,revision") return value;
   throw new Error("Invalid retry record.");
+}
+
+function receiptMatches(cmd, receipt) {
+  if (!isObject(receipt) || fieldsOf(receipt) !== "committed,deleted,match_id,operation,outcome,phase,request_id,revision") return false;
+  const target = cmd.path.split("/")[2];
+  const op = cmd.path === "/matches" ? "create" : cmd.method === "DELETE" ? "delete" : cmd.path.split("/")[3];
+  if (receipt.request_id !== cmd.body.request_id || receipt.operation !== op ||
+      !isId(receipt.match_id) || (target && receipt.match_id !== target) ||
+      receipt.deleted !== (op === "delete") ||
+      receipt.revision !== (op === "create" ? 0 : cmd.body.revision + 1) ||
+      typeof receipt.committed !== "boolean" ||
+      !["planning","review","terminal"].includes(receipt.phase) ||
+      !["active","victory","complete","collapse"].includes(receipt.outcome) ||
+      (receipt.phase === "terminal") !== (receipt.outcome !== "active")) return false;
+  if (op === "commit") return receipt.committed && receipt.phase === "planning";
+  if (receipt.committed) return false;
+  if (op === "create" || op === "advance") return receipt.phase === "planning";
+  if (op === "resolve") return receipt.phase === "review" || receipt.phase === "terminal";
+  return op === "delete";
 }
 
 class APIError extends Error {
@@ -235,13 +267,20 @@ function render() {
 }
 async function openMission(id) {
   const latest = await request(missionPath(id));
-  view = latest; draft = []; selected = null;
-  const old = saved(DRAFT);
+  // Prepare the next view without publishing it over stale on-screen controls.
+  let recovered = [];
+  let old;
+  try { old = saved(DRAFT); }
+  catch (_) { save(DRAFT,null); error("Corrupt uncommitted draft discarded; committed state is unchanged."); }
   if (!latest.committed && latest.observation.phase==="planning" && old?.id===id && old.revision===latest.revision && old.token===latest.observation_token && Array.isArray(old.actions)) {
     const legal = new Set(latest.legal_actions.map(key));
-    if(old.actions.length<=latest.observation.slots && old.actions.every(a=>legal.has(key(a))) && new Set(old.actions.map(key)).size===old.actions.length) draft=old.actions;
+    if(old.actions.length<=latest.observation.slots && old.actions.every(a=>actionRecord(a)&&legal.has(key(a))) && new Set(old.actions.map(key)).size===old.actions.length) recovered=old.actions;
   }
-  save(ACTIVE,id); persistDraft(); render();
+  save(ACTIVE,id);
+  save(DRAFT, !latest.committed && latest.observation.phase==="planning" ?
+    {id,revision:latest.revision,token:latest.observation_token,actions:recovered} : null);
+  view = latest; draft = recovered; selected = null;
+  render();
   if(latest.observation.phase==="terminal") await debrief();
 }
 async function showHome() { view=null; draft=[]; save(ACTIVE,null); $("mission").hidden=true; $("home").hidden=false; await listMatches(); }
@@ -270,11 +309,7 @@ async function sendPending() {
     }
     throw e;
   }
-  const target = cmd.path.split("/")[2];
-  const operation = cmd.path === "/matches" ? "create" : cmd.method === "DELETE" ? "delete" : cmd.path.split("/")[3];
-  if (!receipt || receipt.request_id !== cmd.body.request_id || receipt.operation !== operation ||
-      !isId(receipt.match_id) || (target && receipt.match_id !== target) ||
-      receipt.deleted !== (operation === "delete")) {
+  if (!receiptMatches(cmd, receipt)) {
     throw new Error("Mutation receipt does not match the saved command. Retry remains pending.");
   }
   // Never leave an old revision actionable after a confirmed mutation,
@@ -295,6 +330,7 @@ async function mutate(path,method,payload) {
 function current(operation) { return missionPath(view.match_id)+"/"+operation; }
 function planning() { return view && !view.committed && view.observation.phase==="planning"; }
 
+function boot() {
 $("refresh").addEventListener("click",()=>run(async()=>{
   await refresh();
   if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
@@ -316,7 +352,7 @@ $("forecast").addEventListener("click",()=>run(async()=>{
   const result=await request(current("forecast"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft,horizon:5,max_hypotheses:32,node_budget:100000});
   if(result.revision!==view.revision || result.observation_token!==view.observation_token || result.match_id!==view.match_id)throw new Error("Forecast binding differs from the current observation.");
   const f=result.forecast, panel=$("projection");panel.replaceChildren(el("p",f.hypothesis_count+" hypotheses · "+f.search_nodes+" nodes · "+(f.exhaustive_current_snapshot?"exhaustive current snapshot":"bounded sample")));
-  for(const p of f.points)panel.append(el("p","R"+p.round+" · stability "+p.stability_range.join("–")+"% · offline "+p.offline_range.join("–")+" · delivered "+p.delivered_range.join("–")+"/"+p.demand+" · "+p.samples+" samples"));
+  for(const p of f.points)panel.append(el("p","R"+p.round+" · stability "+p.stability_range.join("–")+"% · offline "+p.offline_range.join("–")+" · delivered "+p.delivered_range.join("–")+"/"+p.demand+" · "+p.samples+" samples · "+p.collapse_samples+" collapse / "+p.victory_samples+" victory"));
   const ul=el("ul");for(const a of f.assumptions)ul.append(el("li",a));panel.append(ul);
 }));
 $("commit").addEventListener("click",()=>run(()=>mutate(current("commit"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft})));
@@ -330,3 +366,5 @@ run(async()=>{
   await refresh();
   if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
 });
+}
+if (typeof document !== "undefined") boot();

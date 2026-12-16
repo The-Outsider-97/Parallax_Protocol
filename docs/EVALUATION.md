@@ -20,11 +20,12 @@ python -m services.evaluation --stress --repeat 3 --profile --memory --storage -
 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-The existing authoritative-engine workflow also includes a manual-dispatch-only
-benchmark on Ubuntu/Python 3.12 after the normal real-dependency tests and
-launcher check. Its output appears in CI logs; it does not upload private replay
-files. Routine push/PR jobs run the regression suite without duplicating this
-longer profiling command.
+The authoritative-engine workflow runs the explicit scenario qualification gate
+on Ubuntu/Python 3.12 for routine push/PR runs after real-dependency regression
+and launcher checks. Manual dispatch adds profiling, memory and storage tests.
+It retains the JSON qualification report (no private replay bytes) when the step
+runs. A failure remains a failed gate. Browser acceptance and qualification are
+separate evidence, neither implies the other.
 
 By default, the harness evaluates the seven reference policies on the shipped
 `kappa-01` scenario twice. `--scenario ID` and `--config PATH` select another
@@ -72,8 +73,10 @@ prove an exploit. A stress policy collapsing does not prove that no exploit exis
 The lookahead policy compares an empty batch, five heuristic batches and up to
 four single intents, deduplicated and sorted canonically. Each candidate uses
 horizon 2, at most 8 selected hypotheses and a 100,000-node search budget. It
-prefers fewer early terminal samples, lower worst sampled offline count and
-service shortfall, then greater sampled stability and lower weighted cost.
+prefers fewer sampled collapses (including at the deadline), more sampled
+victories, lower worst sampled offline count and service shortfall, then
+greater sampled stability and lower weighted cost. This corrected ranking is
+reference-2; do not compare reference-1 results as if the policy were unchanged.
 These priorities and budgets are reference-policy design choices, not
 calibrated game rewards. The ranges are not guaranteed global bounds or
 probability intervals. Budget exhaustion before finding a consistent hypothesis
@@ -140,7 +143,11 @@ A stress victory requires investigation, not automatic proof of an exploit.
 These are provisional conservative acceptance criteria chosen for the current
 standard scenario, not a universal definition of balanced gameplay. Apply
 with the selected configuration frozen; adjust tuning only after reviewing
-actual traces. The manual CI profiling invocation now uses this gate.
+actual traces. Routine CI and manual profiling use this gate. Repetition evidence
+is captured by evaluate_repeated only after actual execution and exact result/replay
+comparison; each report contains a fingerprint pair per repetition. The gate checks
+the stored pairs, count and replay-byte digest. These are trusted in-process records,
+not external signatures or independent replication.
 
 ## Release interpretation
 

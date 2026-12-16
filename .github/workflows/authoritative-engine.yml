@@ -14,6 +14,21 @@ permissions:
   contents: read
 
 jobs:
+  client-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Parse and exercise exact served JavaScript
+        run: |
+          node --check app/web/api-console.js
+          node tests/client_contracts.cjs
+
   engine:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -41,18 +56,17 @@ jobs:
       - name: Install YAML dependency
         run: python -m pip install PyYAML==6.0.2
       - name: Compile and run regression tests against real SLAI
+        id: regression
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
         run: |
-          python -m compileall -q app api core services utils tests
+          python -W error::SyntaxWarning -m compileall -q -f app api core services utils tests
           python -m unittest discover -s tests -p 'test_*.py' -v
       - name: Validate actual launcher and private database
+        id: launcher
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
         run: python -c "import subprocess, sys, tempfile; from pathlib import Path; tmp = tempfile.TemporaryDirectory(); subprocess.run([sys.executable, '-m', 'app', '--check', '--data-dir', str(Path(tmp.name) / 'data')], check=True); tmp.cleanup()"
-      - name: Check graphical client JavaScript syntax
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-        run: node --check app/web/api-console.js
       - name: Install browser acceptance test dependencies
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: |
@@ -63,8 +77,28 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/.slai-dependency
         run: python tests/browser_solo.py
-      - name: Produce reference-policy and profiling evidence (manual runs only)
-        if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+      - name: Enforce scenario qualification (normal runs)
+        id: qualification
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && steps.regression.outcome == 'success' && steps.launcher.outcome == 'success' }}
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
-        run: python -m services.evaluation --qualify --repeat 3 --profile --memory --storage
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m services.evaluation --qualify --repeat 2 | tee qualification.json
+      - name: Qualify and profile (manual runs)
+        id: profiling
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && steps.regression.outcome == 'success' && steps.launcher.outcome == 'success' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.slai-dependency
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m services.evaluation --qualify --repeat 3 --profile --memory --storage | tee qualification.json
+      - name: Retain qualification report (no private replays)
+        if: ${{ !cancelled() && (steps.qualification.outcome == 'success' || steps.qualification.outcome == 'failure' || steps.profiling.outcome == 'success' || steps.profiling.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenario-qualification
+          path: qualification.json
+          if-no-files-found: warn

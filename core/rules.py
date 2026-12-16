@@ -12,7 +12,7 @@ from typing import Any
 
 from utils.pp_errors import MatchStateError, StateInvariantError
 from utils.pp_helpers import canonical_edge, clamp_int, round_half_up
-from .actions import LockedBatch, apply_batch, validate_batch, legal_intents
+from .actions import LockedBatch, apply_batch, validate_batch, validate_locked_batch, legal_intents
 from .economy import regenerate, reserve_income
 from .factions import update_factions
 from .network import complete_repairs, delivered_service, propagate
@@ -20,7 +20,7 @@ from .observation import observe, readings, discrepancy, estimated_stability
 from .state import (
     Action, ActionResult, Event, EventResult, Faction, GameState, Reading, Relay,
     Resources, RoundRecord, Scenario, StartEffects, Trunk, Tuning, ZERO,
-    NO_START_EFFECTS, assert_invariants,
+    NO_START_EFFECTS, assert_invariants, classify_outcome,
     average_trust, scenario_digest, state_digest, stability_total, true_stability,
 )
 
@@ -139,21 +139,6 @@ def _apply_events_before_actions(snapshot: RoundInput):
     return due, trunks, unserved, added, withdrawn, event_results
 
 
-def _outcome(snapshot: RoundInput, stability: int, offline: int, factions,
-             delivered: int) -> str:
-    t = snapshot.tuning
-    if stability <= 0 or offline >= snapshot.collapse_offline or all(
-        f.trust <= t.hostile_trust for f in factions
-    ):
-        return "collapse"
-    if snapshot.round < snapshot.rounds:
-        return "active"
-    if (stability >= t.victory_stability and offline == 0 and delivered >= snapshot.demand
-            and all(f.trust > t.hostile_trust for f in factions)):
-        return "victory"
-    return "complete"
-
-
 def resolve_dynamics(snapshot: RoundInput, actions: tuple[Action, ...], cost: Resources) -> RoundDynamics:
     """Shared transition kernel for already validated intents.
 
@@ -183,7 +168,8 @@ def resolve_dynamics(snapshot: RoundInput, actions: tuple[Action, ...], cost: Re
         offline=off, delivered=delivered, demand=snapshot.demand, discrepancy=gap, audited=effects.audited,
     )
     resources, actual_income = regenerate(snapshot.resources.subtract(cost), t, factions)
-    outcome = _outcome(snapshot, stable, off, factions, delivered)
+    outcome = classify_outcome(t, round_no, snapshot.rounds, snapshot.collapse_offline,
+                               stable, off, tuple(f.trust for f in factions), delivered, snapshot.demand)
     before = sum(r.load for r in snapshot.relays) + snapshot.unserved
     after = sum(r.load for r in relays) + unserved + effects.shed
     if after != before + added - withdrawn:
@@ -202,11 +188,7 @@ def resolve_round(state: GameState, batch: LockedBatch) -> GameState:
     idempotency; a pure function cannot prevent a caller retaining old states.
     """
     assert_invariants(state)
-    if state.phase != "planning" or type(batch) is not LockedBatch:
-        raise MatchStateError("A planning snapshot and locked batch are required.")
-    expected = commit_batch(state, batch.actions)
-    if batch != expected:
-        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    batch = validate_locked_batch(observe(state), batch)
     s, round_no = state.scenario, state.round
     t = s.tuning
     demand = s.demand[round_no - 1]

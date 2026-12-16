@@ -215,6 +215,28 @@ class PersistenceTests(ApplicationFixture):
         with self.assertRaises(CheckpointIntegrityError):
             self.app.check_storage()
 
+    def test_rehashed_but_impossible_receipt_is_rejected(self):
+        from utils.pp_helpers import canonical_json_bytes, canonical_sha256
+        key = new_id()
+        self.app.create(key, "kappa-01")
+        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+            fingerprint, raw = db.execute(
+                "SELECT fingerprint, receipt FROM command_receipts WHERE request_id = ?", (key,)
+            ).fetchone()
+            original = json.loads(raw)
+        for patch in ({"revision": 1}, {"committed": True}, {"operation": "resolve"},
+                      {"phase": "terminal", "outcome": "victory"}):
+            with self.subTest(patch=patch):
+                document = {**original, **patch}
+                digest = canonical_sha256({"fingerprint": fingerprint, "receipt": document})
+                with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+                    db.execute("UPDATE command_receipts SET receipt = ?, digest = ? WHERE request_id = ?",
+                               (canonical_json_bytes(document), digest, key))
+                with self.assertRaises(CheckpointIntegrityError):
+                    self.app.create(key, "kappa-01")
+                with self.assertRaises(CheckpointIntegrityError):
+                    self.app.check_storage()
+
     def test_terminal_only_export_and_paginated_debrief(self):
         mid = self.create().match_id
         with self.assertRaises(MatchStateError):
