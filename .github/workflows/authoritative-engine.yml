@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -39,11 +39,11 @@ jobs:
         python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout Parallax
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Checkout compatible SLAI foundation
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: The-Outsider-97/SLAI
           ref: c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e
