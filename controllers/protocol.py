@@ -40,11 +40,15 @@ def frame(value: dict) -> bytes:
     return raw + b"\n"
 
 
-def read_frame(stream) -> dict:
-    raw = stream.readline(MAX_FRAME + 1)
-    if not raw or len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
+def decode_frame(raw: bytes) -> dict:
+    if (type(raw) is not bytes or not raw or len(raw) > MAX_FRAME
+            or not raw.endswith(b"\n") or b"\n" in raw[:-1]):
         raise ValueError("Controller frame absent, truncated or too large.")
     return decode_canonical_object(raw[:-1], max_bytes=MAX_FRAME)
+
+
+def read_frame(stream) -> dict:
+    return decode_frame(stream.readline(MAX_FRAME + 1))
 
 
 def feature_digest(features: dict) -> str:

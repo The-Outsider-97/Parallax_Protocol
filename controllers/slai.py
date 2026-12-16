@@ -5,21 +5,19 @@ shared opponent memory or private replay is passed to the subprocess.
 """
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import subprocess
-import signal
-from threading import RLock, Thread
+from threading import RLock
 from time import perf_counter_ns
 from uuid import uuid4
 
 from controllers.protocol import (
-    VERSION, SLAI_REVISION, frame, read_frame, request, response, feature_digest,
+    VERSION, SLAI_REVISION, MAX_FRAME, frame, decode_frame, request, response, feature_digest,
 )
 from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, select
+from controllers.transport import WorkerTransport
 from core.observation import Observation, observation_digest
 from core.state import Action
 from utils.pp_errors import (
@@ -124,53 +122,25 @@ class SLAIController:
         self.mode = mode
         self.startup_timeout, self.decision_timeout = startup_timeout, decision_timeout
         self._lock = RLock()
-        self._process = None
+        self._transport = None
         self._closed = False
-        self._stderr = deque(maxlen=32)
-        self._stderr_thread = None
-        self._io_thread = None
+        self._diagnostics = ""
         self.decisions = 0
         self.failures = 0
         self.timeouts = 0
         self.startup_ms = None
         self.last_decision: DecisionEvidence | None = None
 
-    def _drain_stderr(self, process) -> None:
-        try:
-            while chunk := process.stderr.read(4096):
-                self._stderr.append(chunk)
-        except (OSError, ValueError):
-            return
-
     def _stop(self, *, graceful: bool = False) -> None:
-        process, self._process = self._process, None
+        transport, self._transport = self._transport, None
         self._closed = True
-        if process is None:
-            return
-        if graceful and process.poll() is None:
-            process.stdin.close()
+        if transport is not None:
             try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-        try:
-            if os.name == "posix":
-                # Kill the dedicated process group, including any descendants
-                # that inherited pipe handles. Never signal the game host.
-                os.killpg(process.pid, signal.SIGKILL)
-            elif process.poll() is None:
-                process.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired as exc:
-            raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
-        for thread in (self._io_thread, self._stderr_thread):
-            if thread is not None:
-                thread.join(timeout=2)
-        for stream in (process.stdin, process.stdout, process.stderr):
-            stream.close()
+                transport.close(graceful=graceful)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
+            finally:
+                self._diagnostics = transport.diagnostic_tail()
 
     def close(self) -> None:
         with self._lock:
@@ -178,7 +148,7 @@ class SLAIController:
 
     def diagnostic_tail(self) -> str:
         """Local operator diagnostics only; never part of a decision response."""
-        return b"".join(list(self._stderr)).decode("utf-8", errors="replace")
+        return self._transport.diagnostic_tail() if self._transport is not None else self._diagnostics
 
     def __enter__(self):
         self.start()
@@ -188,43 +158,25 @@ class SLAIController:
         self.close()
 
     def _exchange(self, outgoing: dict | None, timeout: float) -> dict:
-        process = self._process
-        if process is None or process.poll() is not None:
+        if self._transport is None:
             raise ControllerExecutionError("SLAI worker is not running.")
-        data = frame(outgoing) if outgoing is not None else None
-        result = Queue(maxsize=1)
-        def io():
-            try:
-                if data is not None:
-                    remaining = memoryview(data)
-                    while remaining:
-                        n = process.stdin.write(remaining)
-                        if not n:
-                            raise OSError("Worker pipe closed.")
-                        remaining = remaining[n:]
-                    process.stdin.flush()
-                result.put((True, read_frame(process.stdout)))
-            except (OSError, ValueError) as exc:
-                result.put((False, exc))
-        self._io_thread = Thread(target=io, name="parallax-slai-io", daemon=True)
-        self._io_thread.start()
         try:
-            ok, value = result.get(timeout=timeout)
-        except Empty as exc:
+            return decode_frame(self._transport.exchange(
+                frame(outgoing) if outgoing is not None else None, timeout))
+        except TimeoutError as exc:
             self.timeouts += 1
-            self._stop()
             raise ControllerTimeoutError("SLAI worker exceeded its response deadline.") from exc
-        self._io_thread.join(timeout=1)
-        if not ok:
-            raise ControllerProtocolError("SLAI worker response was absent or malformed.") from value
-        return value
+        except ValueError as exc:
+            raise ControllerProtocolError("SLAI worker response was absent or malformed.") from exc
+        except OSError as exc:
+            raise ControllerExecutionError("SLAI worker pipe or process failed.") from exc
 
     def start(self) -> None:
         with self._lock:
             if self._closed:
                 raise ControllerExecutionError("Closed SLAI controller cannot be restarted.")
-            if self._process is not None:
-                if self._process.poll() is not None:
+            if self._transport is not None:
+                if self._transport.process.poll() is not None:
                     self._stop()
                     raise ControllerExecutionError("SLAI worker exited.")
                 return
@@ -239,15 +191,10 @@ class SLAIController:
             env["PARALLAX_WORKER_MODE"] = self.mode
             env["OMP_NUM_THREADS"] = "1"
             try:
-                self._process = subprocess.Popen(
+                self._transport = WorkerTransport(
                     [str(self.python), "-I", "-u", str(WORKER), str(self.checkout)],
-                    cwd=self.checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, shell=False, bufsize=0,
-                    start_new_session=(os.name == "posix"),
+                    cwd=self.checkout, env=env, max_frame=MAX_FRAME,
                 )
-                self._stderr_thread = Thread(target=self._drain_stderr, args=(self._process,),
-                                             name="parallax-slai-stderr", daemon=True)
-                self._stderr_thread.start()
                 ready = self._exchange(None, self.startup_timeout)
                 expected = {"protocol": VERSION, "status": "ready", "revision": SLAI_REVISION,
                             "mode": self.mode, "agents": ["reasoning", "planning"] if self.mode == "full" else ["reasoning"]}
