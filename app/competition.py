@@ -12,10 +12,12 @@ from threading import BoundedSemaphore
 from typing import Callable
 
 from applications.tools.database import Database, Migration
+from applications.tools.errors import BadRequest
+from controllers.slai import AgentCall
 from applications.tools.validation import new_id
-from core.state import Scenario
+from core.state import Scenario, to_primitive
 from services.competition import (
-    VERSION, Competition, ControllerRuntime, advance_pair, assert_pair,
+    VERSION, AgentAudit, Competition, ControllerRuntime, advance_pair, assert_pair,
     cancel_pair, create_competition, public_view, summary, terminal_replay,
 )
 from services.replay import build_replay, restore_replay, MAX_REPLAY_BYTES
@@ -24,11 +26,12 @@ from utils.pp_errors import (
     IdempotencyConflictError, MatchStateError, MissionCapacityError, MissionNotFoundError,
     PPError,
 )
-from utils.pp_helpers import canonical_json_bytes, canonical_sha256, decode_canonical_object, strict_record_id
+from utils.pp_helpers import canonical_json_bytes, canonical_sha256, decode_canonical_object, is_sha256_digest, strict_record_id
 
 MIGRATIONS = (Migration(1, "Parallel Operations pairs and receipts", (
     """CREATE TABLE competitions (
-        id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+        id TEXT PRIMARY KEY, revision INTEGER NOT NULL, mode TEXT NOT NULL,
+        scenario_id TEXT NOT NULL, status TEXT NOT NULL,
         metadata BLOB NOT NULL, left_replay BLOB NOT NULL, right_replay BLOB NOT NULL,
         digest TEXT NOT NULL
     )""",
@@ -44,7 +47,8 @@ def _encoded(pair: Competition):
     meta = {"version": VERSION, "id": pair.id, "mode": pair.mode,
             "revision": pair.revision, "canceled": pair.canceled,
             "slai_revision": pair.slai_revision, "npc_version": pair.npc_version,
-            "slai_version": pair.slai_version, "seed": pair.seed}
+            "slai_version": pair.slai_version, "seed": pair.seed,
+            "agent_evidence": to_primitive(pair.agent_evidence)}
     left, right = build_replay(pair.left), build_replay(pair.right)
     digest = canonical_sha256({"metadata": meta, "left": sha256(left).hexdigest(),
                                "right": sha256(right).hexdigest()})
@@ -53,9 +57,9 @@ def _encoded(pair: Competition):
 
 def _restore(row) -> Competition:
     try:
-        meta = decode_canonical_object(row["metadata"], max_bytes=4096)
+        meta = decode_canonical_object(row["metadata"], max_bytes=512 * 1024)
         if set(meta) != {"version", "id", "mode", "revision", "canceled", "slai_revision",
-                         "npc_version", "slai_version", "seed"} or meta.pop("version") != VERSION:
+                         "npc_version", "slai_version", "seed", "agent_evidence"} or meta.pop("version") != VERSION:
             raise ValueError("Unsupported competition version.")
         strict_record_id(meta["id"])
         left, right = row["left_replay"], row["right_replay"]
@@ -65,10 +69,17 @@ def _restore(row) -> Competition:
                                      "left": sha256(left).hexdigest(), "right": sha256(right).hexdigest()})
         if row["digest"] != expected or row["id"] != meta["id"] or row["revision"] != meta["revision"]:
             raise ValueError("Competitive checkpoint digest mismatch.")
-        pair = Competition(**meta, left=restore_replay(left), right=restore_replay(right))
+        evidence = meta.pop("agent_evidence")
+        if type(evidence) is not list or len(evidence) > 400:
+            raise ValueError("Invalid competitive agent evidence inventory.")
+        audits = tuple(AgentAudit(**{**a, "calls": tuple(AgentCall(**c) for c in a["calls"])}) for a in evidence)
+        pair = Competition(**meta, left=restore_replay(left), right=restore_replay(right),
+                           agent_evidence=audits)
         assert_pair(pair)
+        if (row["mode"], row["scenario_id"], row["status"]) != (pair.mode, pair.left.scenario.id, pair.status):
+            raise ValueError("Competitive summary does not match checkpoint.")
         return pair
-    except (PPError, ValueError, TypeError, KeyError) as exc:
+    except (BadRequest, PPError, ValueError, TypeError, KeyError) as exc:
         raise CheckpointIntegrityError("Competitive checkpoint could not be verified.") from exc
 
 
@@ -102,8 +113,8 @@ class CompetitionStore:
     def list(self, *, offset: int, limit: int):
         with self._db.transaction():
             total = self._db.scalar("SELECT COUNT(*) FROM competitions")
-            rows = self._db.rows("SELECT * FROM competitions ORDER BY id LIMIT ? OFFSET ?", (limit, offset))
-        return {"items": [summary(_restore(row)) for row in rows], "total": total,
+            rows = self._db.rows("SELECT id AS match_id, mode, scenario_id, revision, status FROM competitions ORDER BY id LIMIT ? OFFSET ?", (limit, offset))
+        return {"items": rows, "total": total,
                 "offset": offset, "limit": limit}
 
     def _receipt(self, request_id: str, fingerprint: str | None):
@@ -112,7 +123,8 @@ class CompetitionStore:
             return None
         try:
             value = decode_canonical_object(previous["receipt"], max_bytes=4096)
-            if (previous["digest"] != canonical_sha256({"fingerprint": previous["fingerprint"], "receipt": value})
+            if (not is_sha256_digest(previous["fingerprint"])
+                    or previous["digest"] != canonical_sha256({"fingerprint": previous["fingerprint"], "receipt": value})
                     or set(value) != {"request_id", "operation", "match_id", "revision", "status"}
                     or value["request_id"] != request_id or value["operation"] not in ("create", "step", "cancel")
                     or type(value["revision"]) is not int or not 0 <= value["revision"] <= 201
@@ -121,7 +133,7 @@ class CompetitionStore:
                     or (value["operation"] == "cancel") != (value["status"] == "canceled")):
                 raise ValueError("Invalid competition receipt.")
             strict_record_id(value["match_id"])
-        except (PPError, ValueError, TypeError, KeyError) as exc:
+        except (BadRequest, PPError, ValueError, TypeError, KeyError) as exc:
             raise CheckpointIntegrityError("Competitive receipt could not be verified.") from exc
         if fingerprint is not None and previous["fingerprint"] != fingerprint:
             raise IdempotencyConflictError("Request ID was already used for a different competitive command.")
@@ -148,12 +160,13 @@ class CompetitionStore:
                 if operation == "create":
                     if self._db.scalar("SELECT COUNT(*) FROM competitions") >= self.max_matches:
                         raise MissionCapacityError("Stored competition limit reached.")
-                    self._db.execute("INSERT INTO competitions VALUES (?, ?, ?, ?, ?, ?)",
-                                     (pair.id, pair.revision, meta, left, right, digest))
+                    self._db.execute("INSERT INTO competitions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (pair.id, pair.revision, pair.mode, pair.left.scenario.id, pair.status,
+                                      meta, left, right, digest))
                 else:
                     cursor = self._db.execute(
-                        "UPDATE competitions SET revision=?, metadata=?, left_replay=?, right_replay=?, digest=? WHERE id=? AND revision=?",
-                        (pair.revision, meta, left, right, digest, pair.id, payload["revision"]))
+                        "UPDATE competitions SET revision=?, status=?, metadata=?, left_replay=?, right_replay=?, digest=? WHERE id=? AND revision=?",
+                        (pair.revision, pair.status, meta, left, right, digest, pair.id, payload["revision"]))
                     if cursor.rowcount != 1:
                         raise MatchStateError("Competition changed before persistence.")
                 receipt = {"request_id": request_id, "operation": operation, "match_id": pair.id,

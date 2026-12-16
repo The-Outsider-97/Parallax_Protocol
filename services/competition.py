@@ -14,11 +14,13 @@ from typing import Any
 
 from controllers.base import decide
 from controllers.npc import investigative, POLICY_VERSION as NPC_VERSION
-from controllers.slai import SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
+from controllers.slai import AgentCall, SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
+from controllers.protocol import AGENT_OPERATIONS, SLAI_ALLOWED_REVISIONS
 from core.actions import legal_intents, operations
 from core.observation import observe, observation_digest
 from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
-from core.state import GameState, Scenario, scenario_digest, to_primitive
+from core.state import Action, GameState, Scenario, scenario_digest, to_primitive
+from utils.pp_helpers import canonical_sha256, is_sha256_digest
 from services.replay import build_replay, restore_replay
 from services.scenario_variants import competitive_variant, COMPETITIVE_VERSION
 from utils.pp_errors import (
@@ -29,6 +31,19 @@ from utils.pp_errors import (
 VERSION = "pp-parallel-1"
 MODES = {"PvN": ("P", "N"), "PvS": ("P", "S"), "NvS": ("N", "S"), "SvS": ("S", "S")}
 SIDES = ("left", "right")
+
+
+@dataclass(frozen=True)
+class AgentAudit:
+    side: str
+    round: int
+    request_id: str
+    observation_token: str
+    intent: str
+    actions_sha256: str
+    calls: tuple[AgentCall, ...]
+    worker_ms: int
+    search_ms: int
 
 
 @dataclass(frozen=True)
@@ -48,21 +63,25 @@ class ControllerRuntime:
             raise ControllerDependencyError("SLAI interpreter is unavailable.")
         return _check_checkout(self.checkout)
 
-    def actions(self, kind: str, observation, revision: str | None):
+    def actions(self, kind: str, observation, revision: str | None, side: str):
         if kind == "N":
-            return decide(investigative, observation)
+            return decide(investigative, observation), None
         if kind != "S" or revision is None:
             raise ControllerDependencyError("Unsupported autonomous controller.")
-        if self.revision() != revision:
-            raise ControllerDependencyError("The frozen SLAI revision is not available.")
+        if self.python is None or self.checkout is None:
+            raise ControllerDependencyError("The frozen SLAI runtime is not configured.")
         with SLAIController(python=self.python, checkout=self.checkout, mode="full") as worker:
             if worker.revision != revision:
                 raise ControllerDependencyError("SLAI runtime changed during startup.")
             actions = decide(worker, observation)
             trace = worker.last_decision
-            if trace is None or trace.agents != ("reasoning", "planning"):
+            if (trace is None or trace.agents != ("reasoning", "planning")
+                    or trace.actions != actions or trace.observation_token != observation_digest(observation)):
                 raise ControllerDependencyError("Required agent execution evidence is absent.")
-            return actions
+            audit = AgentAudit(side, observation.round, trace.request_id, trace.observation_token,
+                               trace.intent, canonical_sha256(to_primitive(actions)), trace.calls,
+                               trace.worker_ms, trace.search_ms)
+            return actions, audit
 
 
 @dataclass(frozen=True)
@@ -77,6 +96,7 @@ class Competition:
     slai_version: str
     canceled: bool = False
     seed: str | None = None
+    agent_evidence: tuple[AgentAudit, ...] = ()
 
     @property
     def status(self) -> str:
@@ -105,6 +125,9 @@ def assert_pair(pair: Competition) -> None:
     if (pair.mode not in MODES or type(pair.revision) is not int or pair.revision < 0
             or type(pair.canceled) is not bool
             or ("S" in MODES[pair.mode]) != (pair.slai_revision is not None)
+            or (pair.slai_revision is not None and pair.slai_revision not in SLAI_ALLOWED_REVISIONS)
+            or any(type(v) is not str or not v or len(v) > 128 for v in (pair.npc_version, pair.slai_version))
+            or type(pair.agent_evidence) is not tuple
             or (pair.left.scenario.qualification_profile == "advanced") != (pair.seed is not None)
             or (pair.seed is not None and (type(pair.seed) is not str or not re.fullmatch(r"[a-f0-9]{32}", pair.seed)))
             or scenario_digest(pair.left.scenario) != scenario_digest(pair.right.scenario)):
@@ -116,6 +139,22 @@ def assert_pair(pair: Competition) -> None:
                    (s.phase == "planning" and s.last_completed != completed) for s in states)
             or (pair.canceled and all(s.phase == "terminal" for s in states))):
         raise CheckpointIntegrityError("Competitive round lifecycle is inconsistent.")
+    expected = {(side, record.round): canonical_sha256(to_primitive(tuple(a.action for a in record.actions)))
+                for side, kind, state in zip(SIDES, MODES[pair.mode], states, strict=True)
+                if kind == "S" for record in state.history}
+    keys = [(a.side, a.round) for a in pair.agent_evidence]
+    if (len(keys) != len(expected) or set(keys) != set(expected)
+            or len({a.request_id for a in pair.agent_evidence}) != len(keys)):
+        raise CheckpointIntegrityError("Competitive agent evidence inventory is incomplete.")
+    for audit in pair.agent_evidence:
+        if (type(audit.round) is not int or type(audit.request_id) is not str
+                or not re.fullmatch(r"[a-f0-9]{32}", audit.request_id)
+                or not is_sha256_digest(audit.observation_token)
+                or audit.actions_sha256 != expected[(audit.side, audit.round)]
+                or tuple((c.agent, c.operation) for c in audit.calls) != tuple(AGENT_OPERATIONS.items())
+                or any(type(n) is not int or n < 0 for n in
+                       (audit.worker_ms, audit.search_ms, *(c.elapsed_us for c in audit.calls)))):
+            raise CheckpointIntegrityError("Competitive agent evidence is invalid.")
 
 
 def summary(pair: Competition) -> dict[str, Any]:
@@ -143,7 +182,8 @@ def public_view(pair: Competition) -> dict[str, Any]:
                             "left": terminal_debrief(pair.left), "right": terminal_debrief(pair.right),
                             "npc_version": pair.npc_version, "slai_version": pair.slai_version,
                             "slai_revision": pair.slai_revision, "seed": pair.seed,
-                            "generator_version": COMPETITIVE_VERSION if pair.seed else None}
+                            "generator_version": COMPETITIVE_VERSION if pair.seed else None,
+                            "agent_evidence": to_primitive(pair.agent_evidence)}
     return result
 
 
@@ -168,13 +208,17 @@ def advance_pair(pair: Competition, revision: int, token: str | None, actions: l
     # side aborts the whole pure operation, never changes the stored pair.
     states = (pair.left, pair.right)
     locks = []
-    for side, (kind, state) in enumerate(zip(MODES[pair.mode], states, strict=True)):
+    evidence = list(pair.agent_evidence)
+    for side, kind, state in zip(SIDES, MODES[pair.mode], states, strict=True):
         if state.phase == "terminal":
             locks.append(None)
         elif kind == "P":
             locks.append(human_batch)
         else:
-            locks.append(commit_batch(state, runtime.actions(kind, observe(state), pair.slai_revision)))
+            batch, audit = runtime.actions(kind, observe(state), pair.slai_revision, side)
+            locks.append(commit_batch(state, batch))
+            if audit is not None:
+                evidence.append(audit)
     successors = []
     for state, locked in zip(states, locks, strict=True):
         if locked is not None:
@@ -182,7 +226,8 @@ def advance_pair(pair: Competition, revision: int, token: str | None, actions: l
             if state.phase == "review":
                 state = begin_round(state)
         successors.append(state)
-    result = replace(pair, revision=pair.revision + 1, left=successors[0], right=successors[1])
+    result = replace(pair, revision=pair.revision + 1, left=successors[0], right=successors[1],
+                     agent_evidence=tuple(evidence))
     assert_pair(result)
     return result
 
