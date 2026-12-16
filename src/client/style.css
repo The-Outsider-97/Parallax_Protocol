@@ -1,1 +1,2 @@
-
+/* Competitive layout shares the Solo theme and does not encode game rules. */
+#matches {display:flex;flex-wrap:wrap;gap:.5rem} #error:not(:empty) {padding:1rem;border:1px solid #d56b6b;color:#ffb4b4} #pending:not([hidden]) {border-color:#d6aa52} #relays td {white-space:nowrap} .parallel-controls {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center} a {color:#8ed5ff} #operation {max-width:100%} [hidden] {display:none!important}
