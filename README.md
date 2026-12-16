@@ -647,7 +647,7 @@ Parallax_Protocol/
 │   ├── server.py
 │   ├── store.py
 │   └── web/                  # Authenticated authoritative Solo client
-├── assets/logo.svg
+├── assets/logo.png
 ├── configs/parallax_config.yaml
 ├── controllers/
 │   ├── base.py
@@ -831,7 +831,7 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
 | `models/manifest.json`, `data/tactics.json` | Reserved data files; no trained policy or tactics inventory claimed. |
-| `docs/` | Research register and 18 existing academic PDFs; user guide reserved. |
+| `docs/` | Research register, 18 existing academic PDFs, Solo operator guide and evaluation guide. |
 | PvN, PvS, NvS, SvS, PvP | Target competitive modes, not currently playable integrations. |
 
 The initial Python core implements the target operation semantics rather than reproducing the browser's defects. Its candidate profile uses pressure gain 3 and damage divisor 15, informed by the earlier limited prototype sweep but not validated for the new engine. It also introduces explicit deterministic faction support: favored negotiations gain 35% of remaining trust and other negotiations 15%, before clipping and action/drift effects. Helios evaluates public estimated stability, Verdant service, and Meridian fresh discrepancy and audits. The resulting trust changes are intentional public measurements, not hidden-state oracle queries.
@@ -915,7 +915,7 @@ python -m app --check
 python -m app --port 0
 ```
 
-The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its landing page reports actual API health, scenarios and saved mission metadata; it is not the final gameplay frontend.
+The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its authenticated landing page is the initial authoritative Solo graphical client. It supports saved missions, topology, draft operations, forecasting, commitment, resolution, recovery and terminal debrief; browser acceptance and human playtesting remain outstanding.
 
 See [docs/API.md](docs/API.md) for all endpoints, commands, idempotency, privacy, restart recovery and security boundaries. The legacy prototype is not served by the authoritative application. No raw private replay or debrief can be downloaded during an active mission.
 
