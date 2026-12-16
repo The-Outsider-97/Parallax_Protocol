@@ -1,6 +1,6 @@
 """SLAI subprocess entry point; no import of the engine, config or game state.
 
-Use a dedicated SLAI checkout: agents may write runtime artifacts there.
+Use the native SLAI parent or an explicit reviewed checkout; agents may write runtime artifacts there.
 Only framed public features enter stdin. Agent stdout (including native writes)
 is redirected to stderr before imports; the protocol has its own output handle.
 """

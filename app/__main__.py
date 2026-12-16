@@ -14,7 +14,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=0, help="Loopback port (0 selects a free port)")
     parser.add_argument("--max-matches", type=int, default=128, help="Maximum stored missions")
     parser.add_argument("--no-browser", action="store_true", help="Print access link without opening a browser")
-    parser.add_argument("--slai-checkout", type=Path, help="Dedicated reviewed SLAI checkout for competitive controllers")
+    parser.add_argument("--slai-checkout", type=Path, help="Optional reviewed SLAI worker checkout (defaults to native parent)")
     parser.add_argument("--slai-python", type=Path, help="Python interpreter in the actual SLAI environment")
     parser.add_argument("--check", action="store_true", help="Validate configuration and open/check the mission database, then exit")
     args = parser.parse_args(argv)
@@ -22,6 +22,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--slai-checkout and --slai-python must be supplied together")
     if not 0 <= args.port <= 65535 or not 1 <= args.max_matches <= 10000:
         parser.error("port must be 0–65535 and max-matches must be 1–10000")
+    from utils.slai_runtime import configure_runtime
+    args.slai_checkout, args.slai_python = configure_runtime(args.slai_checkout, args.slai_python)
     try:
         from applications.tools.errors import AppError, classify_oserror
         from applications.tools.server import serve

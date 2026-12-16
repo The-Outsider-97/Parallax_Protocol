@@ -293,3 +293,7 @@ archive retrieval is unavailable. The actual engine/SQLite/HTTP, browser and
 positive SLAI acceptance gates are added, but no new passing results for them
 are claimed. Stage 1–3 pending runtime gates remain relevant. No learned model
 or Windows human-playtest results are asserted.
+
+## Native SLAI startup correction
+
+The launcher now discovers the enclosing SLAI root for the exact applications/Parallax layout before importing shared tools. The active interpreter and parent checkout are the default worker paths; an explicit pair of overrides remains supported. The worker path guard permits this verified parent, not arbitrary ancestors or descendants. Revision pinning and isolated process staging remain unchanged. Four standard-library layout/path-policy tests passed locally (directory-marker fixtures, not real agent execution). Full Windows startup and positive agent qualification remain outstanding.

@@ -21,6 +21,7 @@ from controllers.protocol import (
 )
 from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, intent_matches, select
 from controllers.transport import WorkerTransport
+from utils.slai_runtime import worker_checkout_allowed
 from core.observation import Observation, observation_digest
 from core.state import Action
 from utils.pp_errors import (
@@ -117,7 +118,7 @@ def _check_checkout(root: Path) -> str:
         if revision not in SLAI_ALLOWED_REVISIONS:
             raise ControllerDependencyError("SLAI checkout is not a reviewed pinned revision.")
         if git("status", "--porcelain", "--untracked-files=no"):
-            raise ControllerDependencyError("Use a dedicated clean SLAI checkout for evaluation.")
+            raise ControllerDependencyError("SLAI tracked files must be clean for revision-bound agent execution.")
         return revision
     except (OSError, subprocess.SubprocessError) as exc:
         raise ControllerDependencyError("Could not verify the SLAI checkout revision.") from exc
@@ -142,9 +143,8 @@ class SLAIController:
                 raise OSError("Invalid interpreter or checkout.")
         except OSError as exc:
             raise ControllerDependencyError("Explicit SLAI interpreter and checkout are required.") from exc
-        if (self.checkout == PROJECT_ROOT or self.checkout in PROJECT_ROOT.parents
-                or PROJECT_ROOT in self.checkout.parents):
-            raise ControllerDependencyError("SLAI worker checkout must be outside the Parallax repository.")
+        if not worker_checkout_allowed(self.checkout, PROJECT_ROOT):
+            raise ControllerDependencyError("Use the native SLAI parent or a separate worker checkout.")
         self.mode = mode
         self.startup_timeout, self.decision_timeout = startup_timeout, decision_timeout
         self._lock = RLock()

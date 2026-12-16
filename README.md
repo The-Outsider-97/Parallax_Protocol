@@ -861,9 +861,26 @@ The rules in [the engine contract](docs/ENGINE.md) specify v1 implementation dec
 
 Correctness takes precedence over expansion. Do not add a new operation, resource, faction or agent unless its strategic or architectural benefit is demonstrated and cannot be achieved by refining existing mechanisms. Implement changes in small, testable increments; report failures and unresolved risks rather than declaring completion prematurely.
 
-## 19. Running the prototype
+## 19. Installation and running Parallax
 
-Clone the official repository:
+### Native SLAI installation (recommended)
+
+Parallax is a native SLAI application. From the existing SLAI repository root, with its compatible Python environment activated, run:
+
+```bash
+cd applications
+git clone https://github.com/The-Outsider-97/Parallax_Protocol.git
+cd Parallax_Protocol
+python -m pip install -r requirements.txt
+python -m app --check
+python -m app
+```
+
+The launcher automatically discovers the parent SLAI root before importing shared tools and uses the active Python interpreter for agent workers. No manual `PYTHONPATH` or second checkout is needed in this layout. SLAI-powered modes still require a reviewed clean SLAI revision and real agent dependencies; successful agent execution must be qualified separately. Explicit `--slai-checkout` and `--slai-python` overrides remain available for independent evaluation. Standalone development can still use the import-path configuration below.
+
+### Historical standalone prototype
+
+For an independent static prototype checkout, clone the official repository:
 
 ```bash
 git clone https://github.com/The-Outsider-97/Parallax_Protocol.git
@@ -918,7 +935,7 @@ This example executes a real round and verifies a private replay checkpoint. Do 
 
 ### 19.3 Local authoritative application
 
-With the compatible SLAI checkout on PYTHONPATH, launch the local single-operator API:
+From the native application directory (or with a compatible standalone SLAI checkout on PYTHONPATH), launch the local single-operator API:
 
 ```bash
 python -m app --check
