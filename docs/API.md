@@ -13,7 +13,7 @@ python -m app --port 0 --no-browser
 
 The launcher also accepts `--config PATH`, `--data-dir PATH` and `--max-matches N` (default 128, range 1–10000). It always binds IPv4 loopback; port 0 selects a free port. It never silently switches to another interpreter, installs dependencies or supplies fallback rules/configuration.
 
-Data lives in SLAI's standard per-application directory, or the explicitly selected private directory, in `missions.sqlite3`. On Unix the directory must be owned by the current user and inaccessible to group/other users (0700 is recommended). On Windows the operator must ensure the directory's ACL is private. The application uses shared SLAI Database migrations, WAL and FULL synchronous commits. The data directory is not served as web content. The explicit check initializes/migrates storage if necessary and checks SQLite integrity, every stored checkpoint and all retained command receipts. It is not a game-balance benchmark or a network security certification.
+Data lives in SLAI's standard per-application directory, or the explicitly selected private directory, in `pp-core-2/missions.sqlite3`. The original unversioned `missions.sqlite3` (pp-core-1) and its WAL, receipts and backups are left in place, not opened by the new engine. The client also isolates pending commands and draft state by rules version. On Unix the directory must be owned by the current user and inaccessible to group/other users (0700 is recommended). On Windows the operator must ensure the directory's ACL is private. The application uses shared SLAI Database migrations, WAL and FULL synchronous commits. The data directory is not served as web content. The explicit check initializes/migrates storage if necessary and checks SQLite integrity, every stored checkpoint and all retained command receipts. It is not a game-balance benchmark or a network security certification.
 
 Open the printed token-bearing URL locally. The shared server exchanges the token for its HttpOnly, SameSite=Strict cookie and redirects to a clean URL. Treat the printed URL, local data directory, database, backups and console as private. The authenticated Solo client reads actual health, scenarios, saved mission metadata and public mission observations. It uses this API for all gameplay mutations and forecasting; it has no duplicated simulation or remote networking. See [the operator guide](USER_GUIDE.md).
 
@@ -25,8 +25,8 @@ Normal JSON response: `{"ok":true,"data":...}`. Errors use the shared `{"ok":fal
 
 | Method | Path (after /api/v1) | Input / result |
 | --- | --- | --- |
-| GET | /health | Actual initialized application/rules/schema version, solo mode and scenario count |
-| GET | /scenarios | Public IDs, titles, rounds and graph sizes only |
+| GET | /health | Actual initialized application/rules/schema version, solo mode, scenario count and `legacy_saves_present` |
+| GET | /scenarios | Public IDs, titles, rounds, graph sizes and `qualification_profile` (tutorial/advanced) only |
 | GET | /matches | offset (default 0), limit (default 25, max 100); public summaries |
 | POST | /matches | request_id, scenario_id; 201 mutation receipt |
 | GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token, legal actions, owner's committed_actions and operation_costs |
@@ -117,7 +117,7 @@ A mutation runs in a shared SQLite BEGIN IMMEDIATE transaction. The database, no
 
 A checkpoint digest binds mission ID, local participant, revision, replay bytes and pending bytes. Replay restoration also verifies every engine round digest. Pending empty arrays are distinct from a missing commitment. SQLite provides transactional recovery; the hashes detect inconsistent stored data but do not authenticate a maliciously rewritten database. Local operator files remain trusted host storage, not a sandbox against a privileged process.
 
-A new scenario catalog is loaded at process startup; existing missions restore their frozen scenario, not the current YAML. Unsupported rules/schema versions are refused. Idempotency keys and receipts survive restart. The explicit full storage check verifies all saved missions and receipts. No automatic repair or discard of corrupt records occurs.
+A new scenario catalog is loaded at process startup; existing missions restore their frozen scenario, not the current YAML. Unsupported rules/schema versions are refused. The `/api/v1` transport remains, but pp-core-2 uses engine schema 2; clients must check both engine identifiers. Older checkpoints are not accessible through the new engine. Idempotency keys and receipts survive restart. The explicit full storage check verifies all saved missions and receipts. No automatic repair or discard of corrupt records occurs.
 
 Forecasts run only against a current uncommitted observation. Defaults: five rounds, 64 hypotheses, 100000 search nodes. HTTP limits: ten rounds, 128 hypotheses and 100000 nodes; two concurrent forecasts per application process, otherwise 429. Forecasts are read-only and report the revision/token used, which may be older than a concurrent mutation by the time the result arrives. They never receive true hidden state. Debriefs are paginated and private replay export is refused before termination. The local operator receives terminal hidden state by design. Forecast points now also expose collapse_samples and victory_samples, counts within the selected hypotheses (not calibrated probabilities). The terminal_samples count includes all terminal outcomes, so it must not be interpreted as a count of collapses.
 

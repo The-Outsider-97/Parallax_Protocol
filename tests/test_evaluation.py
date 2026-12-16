@@ -64,7 +64,7 @@ class EvaluationTests(unittest.TestCase):
         gate = qualification(tuple(evidence))
         self.assertEqual(gate["checks"]["complete_policy_portfolio"], True)
         self.assertEqual(gate["checks"]["repeated_replay_evidence"], True)
-        self.assertEqual(gate["status"], "pass" if all(gate["checks"].values()) else "fail")
+        self.assertEqual(gate["status"], "pass", gate)
         # A partial portfolio cannot qualify, even if its only policy wins.
         partial = qualification(tuple(evidence[:1]))
         self.assertEqual(partial["status"], "fail")

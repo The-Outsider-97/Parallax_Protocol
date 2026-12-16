@@ -328,7 +328,15 @@ class HTTPTests(ApplicationFixture):
         self.login()
         status, headers, raw = self.request("GET", "/api/v1/health")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(raw)["data"]["status"], "ready")
+        health = json.loads(raw)["data"]
+        self.assertEqual(health["status"], "ready")
+        self.assertEqual(health["rules_version"], RULES_VERSION)
+        self.assertFalse(health["legacy_saves_present"])
+        self.assertEqual(health["scenario_count"], 2)
+        status, _, raw = self.request("GET", "/api/v1/scenarios")
+        self.assertEqual(status, 200)
+        self.assertEqual({s["id"]: s["qualification_profile"] for s in json.loads(raw)["data"]},
+                         {"kappa-01": "tutorial", "kappa-02": "advanced"})
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("Content-Security-Policy", headers)
         self.assertEqual(self.request("GET", "/api/v1/health", headers={"Host": "example.com"})[0], 401)

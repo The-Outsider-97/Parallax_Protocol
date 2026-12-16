@@ -14,20 +14,21 @@ the test suite:
 ```sh
 python -m services.evaluation --help
 python -m services.evaluation --stress --repeat 2
-python -m services.evaluation --qualify --repeat 2
+python -m services.evaluation --scenario kappa-01 --qualify --repeat 2
+python -m services.evaluation --scenario kappa-02 --qualify --repeat 2
 python -m services.evaluation --policy lookahead --repeat 3 --profile
 python -m services.evaluation --stress --repeat 3 --profile --memory --storage --output evaluation-run
 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-The authoritative-engine workflow runs the explicit scenario qualification gate
+The authoritative-engine workflow runs both tutorial and advanced scenario qualification gates
 on Ubuntu/Python 3.12 for routine push/PR runs after real-dependency regression
 and launcher checks. Manual dispatch adds profiling, memory and storage tests.
 It retains the JSON qualification report (no private replay bytes) when the step
 runs. A failure remains a failed gate. Browser acceptance and qualification are
 separate evidence, neither implies the other.
 
-By default, the harness evaluates the seven reference policies on the shipped
+By default, the harness evaluates the nine regular policies (including idle and the naive baseline) on the shipped
 `kappa-01` scenario twice. `--scenario ID` and `--config PATH` select another
 validated scenario. Use separate runs for distinct configurations; scenario
 digests distinguish them even if their human-readable ID is unchanged.
@@ -62,6 +63,8 @@ and independently measurable, not calibrated expert agents.
 | diplomacy | Trust, faction leverage and reserve decisions |
 | combined | Mixed maintenance, audit, workload and diplomatic priorities |
 | lookahead | Rank a bounded set of legal heuristic batches and single intents by selected-hypothesis outcomes |
+| highest-strain | Pure stabilization in descending reported strain, deterministic tie break and real affordability checks |
+| investigative | Reactive maintenance with targeted audit/stabilize pairs and urgent public trust recovery |
 | reserve-only | Stress repeated free reserve draws and trust penalties |
 | negotiate-only | Stress repeated negotiation, leverage and resource effects |
 | shed-only | Stress free shedding, conservation, service and trust effects |
@@ -77,7 +80,7 @@ prefers fewer sampled collapses (including at the deadline), more sampled
 victories, lower worst sampled offline count and service shortfall, then
 greater sampled stability and lower weighted cost. The corrected ranking was introduced in reference-2. Reference-3 diversifies
 truncated forecast samples across feasible compromised/load patterns. Results
-from different policy versions must not be treated as identical policies.
+from different policy versions must not be treated as identical policies. Reference-4 uses pp-core-2 telemetry and adds the naive and investigative policies to the portfolio.
 These priorities and budgets are reference-policy design choices, not
 calibrated game rewards. The ranges are not guaranteed global bounds or
 probability intervals. Budget exhaustion before finding a consistent hypothesis
@@ -92,7 +95,7 @@ test checks deterministic diversity, public readings and aggregate consistency.
 
 ## Result contract
 
-Each terminal evaluation records the scenario digest, rules/schema versions,
+Each terminal evaluation records the scenario digest, qualification profile, rules/schema versions,
 policy identity/version, terminal state digest and SHA-256 of exact replay bytes.
 The evaluator reconstructs the replay and compares the entire terminal state.
 The report additionally records objective status, authoritative ranking, final
@@ -140,9 +143,19 @@ imposed until an actual baseline has been collected.
 
 ## Explicit scenario qualification
 
-Use `--qualify` to require all ten policies, at least two identical runs per
-policy (including exact replay bytes), a victory by at least one non-idle
-reference policy, and no idle or single-mechanic stress victory. The CLI
+Use `--qualify` to require all twelve policies, at least two identical runs per
+policy (including exact replay bytes), a victory by at least one non-idle,
+non-naive reference policy, matching current rules/schema, a recognized frozen
+qualification profile, and no idle or single-mechanic stress victory.
+For advanced scenarios, pure highest-strain stabilization must also fail to win,
+and at least one non-naive reference winner must have an applied audit or a
+successful (applied/partial) reroute. This is observed strategy usage, not proof
+of causal necessity or resistance to every alternative simple heuristic.
+The advanced candidate kappa-02 deliberately preserves the tutorial physical
+network and events while Meridian begins hostile; increased resources and base
+slots permit other interventions. Pure stabilization cannot raise Meridian trust.
+A victory by the investigative policy or another qualifying policy remains a
+runtime acceptance requirement, not a precomputed outcome. The CLI
 automatically includes stress policies, refuses partial portfolios and
 reports each check plus a pass/fail status. Gate failure exits 2 after
 writing/printing the evidence; execution or integrity failures remain errors.

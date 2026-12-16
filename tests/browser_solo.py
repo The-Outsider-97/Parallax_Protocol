@@ -26,6 +26,7 @@ from playwright.sync_api import expect, sync_playwright
 from app.runtime import ParallaxApplication
 from app.server import ParallaxServer
 from core.scenario import load_scenario
+from core.state import RULES_VERSION
 from services.evaluation import POLICY_VERSION, evaluate, idle, reactive
 from services.replay import restore_replay
 
@@ -40,7 +41,7 @@ def qualify_policy_in_browser(page, app, policy_id, policy, expected_outcome):
     page.locator("#create").click()
     expect(page.locator("#mission")).to_be_visible()
     expect(page.locator("#commit")).to_be_enabled()
-    match_id = page.evaluate('JSON.parse(sessionStorage.getItem("parallax.active.v1"))')
+    match_id = page.evaluate('key => JSON.parse(sessionStorage.getItem(key))', "parallax.active." + RULES_VERSION)
     assert isinstance(match_id, str)
     for _ in range(scenario.rounds):
         expect(page.locator("#sync")).to_be_enabled()
@@ -163,7 +164,7 @@ def qualify_abrupt_server_recovery(browser, root):
             page.locator("#scenario").select_option("kappa-01")
             page.locator("#create").click()
             expect(page.locator("#commit")).to_be_enabled()
-            match_id = page.evaluate('JSON.parse(sessionStorage.getItem("parallax.active.v1"))')
+            match_id = page.evaluate('key => JSON.parse(sessionStorage.getItem(key))', "parallax.active." + RULES_VERSION)
             for record in records[:4]:
                 _commit_recorded_round(page, match_id, record)
                 page.locator("#resolve-next").click()
@@ -230,6 +231,15 @@ def main():
                     page.goto(server.launch_url)
                     expect(page.locator("#status")).to_contain_text("Connected")
                     expect(page.locator("#create")).to_be_enabled()
+                    # An old browser retry record must remain untouched and must
+                    # not disable or trigger a new-version mission mutation.
+                    page.evaluate("""() => sessionStorage.setItem(
+                        'parallax.pending.v1', '{"legacy":true}')""")
+                    page.reload()
+                    expect(page.locator("#create")).to_be_enabled()
+                    expect(page.locator("#recovery")).to_be_hidden()
+                    assert page.evaluate("""() => sessionStorage.getItem(
+                        'parallax.pending.v1')""") == '{"legacy":true}'
                     # Deliver the real POST to the server, but drop its response.
                     # Retrying the saved command must not create another mission.
                     posted = []

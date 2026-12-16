@@ -18,7 +18,7 @@ has different rules and is not connected.
 
 ## Mission control
 
-Choose a validated scenario and Start new mission. Open a saved mission to
+Choose a validated scenario and Start new mission. Critical Surge (`kappa-01`) is the tutorial; Contested Command (`kappa-02`) is an advanced candidate with hostile starting Meridian trust and extra capacity for investigation and diplomacy. The catalog displays the qualification profile; it is not a certified human difficulty rating. Open a saved mission to
 resume its current authoritative revision, including a committed pass or
 nonempty locked action batch. Saved missions are paginated. Reload mission
 refreshes the current state from the host. Refresh server rechecks availability
@@ -46,14 +46,14 @@ demand. The terminal debrief names these objectives individually.
 
 The dashboard displays reported stability, delivered service/demand, assigned
 and unserved workload, shedding, discrepancy, resources and action slots.
-The topology shows relays and trunks. Select a relay using mouse or keyboard
+Unverified compromised relays have a fixed relay-specific load distortion; the aggregate discrepancy may be consistent with different hidden states. The topology shows relays and trunks. Select a relay using mouse or keyboard
 (Tab, Enter/Space) to inspect telemetry and effect deadlines. The telemetry
 and trunk tables are alternative text-based views; network colors are not
 the sole source of status information. Reported strain/load and estimated
 stability are not hidden true conditions. Factions show public trust and
 leverage thresholds. Only disclosed events appear.
 
-Choose one of the legal single-operation intents and add it to the draft.
+Choose one of the legal single-operation intents and add it to the draft. Bring Online is only legal if its scheduled recovery finishes by the deadline.
 The selection displays a short operation explanation and named resource costs.
 The displayed costs come from the authoritative catalogue of the frozen
 scenario; draft resource totals are simple addition, not a legality decision.
@@ -79,6 +79,10 @@ retry the pending command before proceeding; no additional command is sent
 while a response is uncertain.
 The client never computes game physics, resource income, legal action
 enumeration, terminal outcomes or rankings.
+
+## Legacy saves and recovery
+
+The pp-core-2 engine opens a separate `pp-core-2/missions.sqlite3` under your private data directory. Older unversioned pp-core-1 saves and their receipts/backups remain unchanged. When the old database is present, the launcher and browser show a notice. Older saves are not listed or playable in the new engine. To inspect or finish them, use the matching pp-core-1 checkout (for example the pre-upgrade main revision `0f2ccd6a80f324894eaa58acc53e7760215999c0c42c28e6b826a65ec2a32c83`) with the original private data directory and compatible SLAI foundation. Do not copy the old database into the new version directory or relabel its replay version. Browser retry/draft/active records are also isolated by rules version; no old unconfirmed command is automatically executed against the new database.
 
 ## Recovery and review
 
