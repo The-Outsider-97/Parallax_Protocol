@@ -12,7 +12,7 @@ from typing import Any
 from utils.pp_errors import StateInvariantError
 from utils.pp_helpers import MAX_SAFE_INTEGER, canonical_sha256, round_half_up
 
-RULES_VERSION = "pp-core-1"
+RULES_VERSION = "pp-core-2"
 SCHEMA_VERSION = 1
 RESOURCE_NAMES = ("energy", "bandwidth", "credits")
 FACTION_IDS = ("helios", "meridian", "verdant")
@@ -363,7 +363,7 @@ def assert_invariants(state: GameState) -> None:
         _require(r.offline or r.strain < t.offline_at, "Online relay exceeds offline threshold.")
         _require(r.offline or ((not r.compromised or r.strain > t.recovered_at)
                  and (r.compromised or r.strain < t.compromised_at)), "Hysteresis invariant failed.")
-        _require(r.repair_due is None or (r.offline and _integer(r.repair_due, state.round + 1)),
+        _require(r.repair_due is None or (r.offline and _integer(r.repair_due, state.round + 1, s.rounds)),
                  "Invalid pending recovery.")
         for deadline in (r.audit_until, r.quarantine_until):
             _require(deadline is None or _integer(deadline, state.round), "Expired timed effect retained.")

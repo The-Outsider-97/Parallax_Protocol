@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 from utils.pp_helpers import canonical_sha256, round_half_up
 
@@ -80,6 +81,22 @@ class Observation:
     history: tuple[Review, ...]
 
 
+def ghost_load_distortion(relay_id: str, tuning: Tuning) -> int:
+    """Public deterministic per-relay distortion, independent of hidden state.
+
+    The configured drop is a nominal value. Nonzero distortion varies by one
+    unit either side, bounded to 1..20; zero disables load distortion.
+    The versioned hash domain fixes the mapping across runtimes and replays.
+    This reduces count identifiability, not all information about compromise.
+    """
+    nominal = tuning.ghost_load_drop
+    if nominal == 0:
+        return 0
+    digest = sha256(("pp-core-2/telemetry/" + relay_id).encode("utf-8")).digest()
+    offset = int.from_bytes(digest[:8], "big") % 3 - 1
+    return max(1, min(20, nominal + offset))
+
+
 def readings(relays, tuning: Tuning, round_no: int) -> tuple[Reading, ...]:
     values = []
     for r in relays:
@@ -93,7 +110,7 @@ def readings(relays, tuning: Tuning, round_no: int) -> tuple[Reading, ...]:
             load = r.load
             if r.compromised:
                 strain = min(strain, tuning.ghost_cap)
-                load = max(0, load - tuning.ghost_load_drop)
+                load = max(0, load - ghost_load_distortion(r.id, tuning))
         values.append(Reading(r.id, strain, load, verified))
     return tuple(values)
 

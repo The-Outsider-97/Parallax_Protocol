@@ -17,7 +17,8 @@ from pathlib import Path
 
 from applications.tools.errors import AppError
 from applications.tools.validation import new_id
-from app.runtime import ParallaxApplication
+from app.runtime import MISSION_DB_NAME, ParallaxApplication
+from core.state import RULES_VERSION
 from app.server import IDENTITY, ParallaxServer
 from services.replay import restore_replay
 from utils.pp_errors import (
@@ -75,6 +76,22 @@ class ApplicationFixture(unittest.TestCase):
 
 
 class PersistenceTests(ApplicationFixture):
+    def test_legacy_database_remains_untouched(self):
+        self.app.close()
+        legacy = self.path / MISSION_DB_NAME
+        with closing(sqlite3.connect(legacy)) as db, db:
+            db.execute("CREATE TABLE legacy_marker (value TEXT NOT NULL)")
+            db.execute("INSERT INTO legacy_marker VALUES ('pp-core-1')")
+        before = legacy.read_bytes()
+        self.restart()
+        self.assertTrue(self.app.health()["legacy_saves_present"])
+        self.assertEqual(self.app.check_storage()["missions"], 0)
+        self.create()
+        self.assertEqual(self.app.check_storage()["missions"], 1)
+        self.app.close()
+        self.assertEqual(legacy.read_bytes(), before)
+        self.assertTrue((self.path / RULES_VERSION / MISSION_DB_NAME).is_file())
+
     def test_recover_committed_empty_batch_and_idempotent_resolve(self):
         created = self.create()
         mid = created.match_id
@@ -167,14 +184,14 @@ class PersistenceTests(ApplicationFixture):
     def test_receipt_write_failure_rolls_back_real_database(self):
         mid = self.create().match_id
         view = self.app.view(mid)
-        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+        with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
             db.execute("""CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
                         BEGIN SELECT RAISE(ABORT, 'test transaction failure'); END""")
         key = new_id()
         with self.assertRaises(AppError):
             self.app.mutate(mid, key, "commit", view.revision, token=view.observation_token, actions=[])
         self.assertEqual(self.app.view(mid), view)
-        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+        with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
             db.execute("DROP TRIGGER reject_receipt")
         self.assertTrue(self.app.mutate(mid, key, "commit", view.revision,
                         token=view.observation_token, actions=[]).committed)
@@ -198,7 +215,7 @@ class PersistenceTests(ApplicationFixture):
 
     def test_corrupt_checkpoint_is_rejected(self):
         mid = self.create().match_id
-        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+        with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
             db.execute("UPDATE missions SET digest = ? WHERE id = ?", ("0" * 64, mid))
         with self.assertRaises(CheckpointIntegrityError):
             self.app.view(mid)
@@ -208,7 +225,7 @@ class PersistenceTests(ApplicationFixture):
     def test_corrupt_receipt_is_rejected(self):
         key = new_id()
         self.app.create(key, "kappa-01")
-        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+        with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
             db.execute("UPDATE command_receipts SET digest = ? WHERE request_id = ?", ("0" * 64, key))
         with self.assertRaises(CheckpointIntegrityError):
             self.app.create(key, "kappa-01")
@@ -219,7 +236,7 @@ class PersistenceTests(ApplicationFixture):
         from utils.pp_helpers import canonical_json_bytes, canonical_sha256
         key = new_id()
         self.app.create(key, "kappa-01")
-        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+        with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
             fingerprint, raw = db.execute(
                 "SELECT fingerprint, receipt FROM command_receipts WHERE request_id = ?", (key,)
             ).fetchone()
@@ -229,7 +246,7 @@ class PersistenceTests(ApplicationFixture):
             with self.subTest(patch=patch):
                 document = {**original, **patch}
                 digest = canonical_sha256({"fingerprint": fingerprint, "receipt": document})
-                with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
+                with closing(sqlite3.connect(self.path / RULES_VERSION / MISSION_DB_NAME)) as db, db:
                     db.execute("UPDATE command_receipts SET receipt = ?, digest = ? WHERE request_id = ?",
                                (canonical_json_bytes(document), digest, key))
                 with self.assertRaises(CheckpointIntegrityError):

@@ -146,7 +146,8 @@ async function listMatches() {
 }
 async function refresh() {
   const [health, scenarios] = await Promise.all([request("/health"), request("/scenarios")]);
-  $("status").textContent = "Connected · " + health.rules_version + " · API " + health.api_version;
+  $("status").textContent = "Connected · " + health.rules_version + " · API " + health.api_version +
+    (health.legacy_saves_present ? " · Older pp-core-1 saves preserved; open with the legacy engine." : "");
   const previous = $("scenario").value;
   $("scenario").replaceChildren();
   for (const s of scenarios) {

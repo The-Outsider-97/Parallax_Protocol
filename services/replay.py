@@ -69,6 +69,8 @@ def restore_replay(raw: bytes) -> GameState:
         raise ReplayIntegrityError("Replay is empty or outside its size limit.")
     try:
         doc = decode_json(raw)
+        if type(doc) is dict and doc.get("rules_version") == "pp-core-1":
+            raise ReplayIntegrityError("Replay made with pp-core-1; use the matching legacy engine.")
         if (type(doc) is not dict or set(doc) != {
             "schema_version", "rules_version", "tuning", "scenario", "rounds", "phase", "digest"
         } or type(doc["schema_version"]) is not int or doc["schema_version"] != SCHEMA_VERSION

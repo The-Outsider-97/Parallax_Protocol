@@ -62,7 +62,7 @@ def _resources(value: Any, label: str) -> Resources:
 
 
 def parse_tuning(raw: Any) -> Tuning:
-    """Strict version-1 tuning. Validate divisors, thresholds and related fields."""
+    """Strict versioned tuning. Validate divisors, thresholds and related fields."""
     m = _mapping(raw, {f.name for f in fields(Tuning)}, "tuning")
     values = {}
     resource_fields = {"income", "caps", "cost_weights"}
@@ -85,7 +85,7 @@ def parse_tuning(raw: Any) -> Tuning:
               "reset_wear", "reset_splash", "overhaul_integrity", "overhaul_edge",
               "overhaul_strain"):
         _number(getattr(t, k), 0, 100, k)
-    _check(0 <= t.ghost_load_drop <= 20, "Telemetry load distortion exceeds v1 bound.")
+    _check(0 <= t.ghost_load_drop <= 20, "Nominal telemetry load distortion exceeds supported bound.")
     _check(t.route_min_integrity > 0 and t.reset_min_integrity > 0
            and t.repair_delay >= 1 and t.negotiate_high_pct >= t.negotiate_low_pct
            and t.calibrated_strain >= t.stabilize_strain, "Invalid operation tuning.")

@@ -34,6 +34,8 @@ SLUG = "parallax"
 API_VERSION = 1
 DEFAULT_MAX_MATCHES = 128
 FORECAST_WORKERS = 2
+LEGACY_RULES_VERSION = "pp-core-1"
+MISSION_DB_NAME = "missions.sqlite3"
 
 
 class ParallaxApplication:
@@ -68,7 +70,22 @@ class ParallaxApplication:
                 )
         except OSError as exc:
             raise classify_oserror(exc, "initialize mission storage") from exc
-        self._store = MissionStore(root / "missions.sqlite3", max_matches=max_matches)
+        # Never replay old checkpoints using newer transition rules. Keep the
+        # complete legacy SQLite database, WAL and receipts in their original
+        # directory; the versioned directory has independent backups.
+        self._legacy_saves_present = (root / MISSION_DB_NAME).exists() or (
+            root / LEGACY_RULES_VERSION / MISSION_DB_NAME).exists()
+        version_root = root / RULES_VERSION
+        try:
+            if version_root.is_symlink():
+                raise ApplicationStartupError("Versioned mission directory must not be a symlink.")
+            version_root.mkdir(mode=0o700, exist_ok=True)
+            if os.name == "posix" and (stat.S_IMODE(version_root.stat().st_mode) & 0o077
+                                       or version_root.stat().st_uid != os.getuid()):
+                raise ApplicationStartupError("Versioned mission directory must be private.")
+        except OSError as exc:
+            raise classify_oserror(exc, "initialize versioned mission storage") from exc
+        self._store = MissionStore(version_root / MISSION_DB_NAME, max_matches=max_matches)
         logger.info("Parallax application initialized | scenarios=%d", len(scenarios))
 
     @contextmanager
@@ -114,7 +131,8 @@ class ParallaxApplication:
         with self._operation():
             # No private paths, scenarios, tokens, digests or fictional agent status.
             return {"status": "ready", "api_version": API_VERSION, "rules_version": RULES_VERSION,
-                    "schema_version": SCHEMA_VERSION, "mode": "solo", "scenario_count": len(self._scenarios)}
+                    "schema_version": SCHEMA_VERSION, "mode": "solo", "scenario_count": len(self._scenarios),
+                    "legacy_saves_present": self._legacy_saves_present}
 
     def check_storage(self) -> dict[str, int]:
         """Explicit full logical verification, not part of routine health polling."""

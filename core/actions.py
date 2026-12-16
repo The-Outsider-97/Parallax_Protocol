@@ -8,7 +8,7 @@ from typing import Any
 from utils.pp_errors import InvalidActionError, MatchStateError, ResourceConflictError
 from utils.pp_helpers import canonical_edge, clamp_int
 from .network import apply_load_operations, quarantined
-from .observation import Observation, RelayView, observation_digest
+from .observation import Observation, RelayView, ghost_load_distortion, observation_digest
 from .state import Action, ActionResult, Relay, Resources, Trunk, Tuning, ZERO
 
 
@@ -138,6 +138,8 @@ def _validate_batch(observation: Observation, actions: Any, context: _Validation
             if action.kind == "repair":
                 if not r.offline or r.repair_due is not None:
                     raise InvalidActionError("Relay is not available for recovery.")
+                if observation.round + t.repair_delay > observation.rounds:
+                    raise InvalidActionError("Recovery cannot finish before the mission ends.")
             elif r.offline:
                 raise InvalidActionError("Operation requires an online relay.")
             if action.kind == "hard_reset" and r.integrity < t.reset_min_integrity:
@@ -149,7 +151,7 @@ def _validate_batch(observation: Observation, actions: Any, context: _Validation
                 if r.id in outgoing:
                     raise InvalidActionError("Only one outgoing load operation per source is permitted.")
                 outgoing.add(r.id)
-                possible_load = r.load if r.verified else min(r.capacity, r.load + t.ghost_load_drop)
+                possible_load = r.load if r.verified else min(r.capacity, r.load + ghost_load_distortion(r.id, t))
                 if possible_load <= t.min_source_load:
                     raise InvalidActionError("No publicly feasible source load.")
             if action.kind == "reroute":

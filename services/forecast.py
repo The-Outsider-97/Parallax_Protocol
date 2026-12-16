@@ -14,7 +14,7 @@ from itertools import islice, product
 from core.actions import validate_batch
 from core.economy import reserve_income
 from core.network import complete_repairs, delivered_service
-from core.observation import Observation, RelayView, observation_digest, readings
+from core.observation import Observation, RelayView, ghost_load_distortion, observation_digest, readings
 from core.rules import RoundDynamics, RoundInput, resolve_dynamics
 from core.state import Relay, Tuning, ZERO
 from utils.pp_errors import InvalidActionError, MatchStateError, StateInvariantError
@@ -60,6 +60,7 @@ def _options(view: RelayView, t: Tuning, round_no: int) -> tuple[Relay, ...]:
     if view.offline:
         return (make(100, 0, False),) if (view.strain, view.load) == (100, 0) else ()
     candidates = []
+    drop = ghost_load_distortion(view.id, t)
     for compromised in (False, True):
         start = t.recovered_at + 1 if compromised else 0
         stop = t.offline_at if compromised else t.compromised_at
@@ -67,9 +68,9 @@ def _options(view: RelayView, t: Tuning, round_no: int) -> tuple[Relay, ...]:
         if view.verified or not compromised:
             loads = (view.load,)
         elif view.load == 0:
-            loads = range(min(t.ghost_load_drop, view.capacity) + 1)
+            loads = range(min(drop, view.capacity) + 1)
         else:
-            loads = (view.load + t.ghost_load_drop,)
+            loads = (view.load + drop,)
         for strain in strains:
             if not start <= strain < stop:
                 continue
