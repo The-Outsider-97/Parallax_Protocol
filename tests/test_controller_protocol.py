@@ -53,11 +53,12 @@ class ProtocolTests(unittest.TestCase):
             startup_message(SLAI_REVISION, "full", diagnostic=diagnostic)
 
     def test_local_runtime_identity_binding(self):
-        identity = "local:" + "a" * 40 + ":" + "b" * 64
-        ready = startup_message(identity, "full")
-        self.assertEqual(startup_response(ready, identity, "full"), ready)
-        with self.assertRaises(ValueError):
-            startup_response(ready, SLAI_REVISION, "full")
+        for prefix in ("local:", "local-v2:"):
+            identity = prefix + "a" * 40 + ":" + "b" * 64
+            ready = startup_message(identity, "full")
+            self.assertEqual(startup_response(ready, identity, "full"), ready)
+            with self.assertRaises(ValueError):
+                startup_response(ready, SLAI_REVISION, "full")
         for invalid in ("a" * 40, "local:invalid", identity + "extra", None):
             with self.assertRaises(ValueError):
                 startup_message(invalid, "full")

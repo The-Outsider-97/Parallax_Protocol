@@ -43,6 +43,11 @@ def main() -> int:
                 AgentSpec("planning", "Planning Agent", "planning_agent", "PlanningAgent", "Feasible strategic intent decomposition"),
             )
             hub = AgentHub(specs)
+            if mode == "full":
+                component = "planning_setup"
+                from src.agents.planning.utils import config_loader as planning_loader
+                from controllers.planning_runtime import configure_planning_runtime
+                configure_planning_runtime(planning_loader, Path(stage) / "planning-state")
             component = "reasoning"
             reasoner = hub.require("reasoning")
             component = "planning"

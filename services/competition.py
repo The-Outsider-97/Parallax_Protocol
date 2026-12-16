@@ -17,6 +17,7 @@ from controllers.npc import investigative, POLICY_VERSION as NPC_VERSION
 from controllers.slai import AgentCall, SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
 from controllers.protocol import AGENT_OPERATIONS, INTENTS, valid_runtime_identity
 from utils.slai_runtime import worker_checkout_allowed
+from utils.runtime_identity import bind_runtime_identity
 from core.actions import legal_intents, operations
 from core.observation import observe, observation_digest
 from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
@@ -196,8 +197,21 @@ def advance_pair(pair: Competition, revision: int, token: str | None, actions: l
     assert_pair(pair)
     if pair.status != "active" or type(revision) is not int or revision != pair.revision:
         raise MatchStateError("Competition is not active or its revision is stale.")
-    if pair.npc_version != NPC_VERSION or pair.slai_version != SLAI_VERSION:
-        raise ControllerDependencyError("The frozen controller policy version is unavailable.")
+    if pair.npc_version != NPC_VERSION:
+        raise ControllerDependencyError("The frozen NPC policy version is unavailable.")
+    if pair.slai_revision is not None:
+        try:
+            current = runtime.revision()
+            bound = bind_runtime_identity(pair.slai_revision, current, completed_rounds=pair.revision)
+        except ValueError as exc:
+            raise ControllerDependencyError(str(exc)) from exc
+        # A local round-zero match has no executed agent evidence. Adopt the
+        # current policy and identity in the same transaction as its first
+        # successful round. Played and formally pinned matches stay frozen.
+        if pair.revision == 0 and bound.startswith("local-v2:"):
+            pair = replace(pair, slai_revision=bound, slai_version=SLAI_VERSION)
+        elif pair.slai_version != SLAI_VERSION:
+            raise ControllerDependencyError("The frozen SLAI policy version is unavailable. Start a new match.")
     human_planning = pair.human and pair.left.phase == "planning"
     if human_planning:
         if type(actions) is not list or token != observation_digest(observe(pair.left)):

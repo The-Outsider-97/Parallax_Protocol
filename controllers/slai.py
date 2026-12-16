@@ -32,7 +32,7 @@ from utils.pp_errors import (
     ControllerTimeoutError, InvalidActionError, MatchStateError,
 )
 
-POLICY_VERSION = "slai-intent-2/" + SEARCH_VERSION
+POLICY_VERSION = "slai-intent-3/" + SEARCH_VERSION
 WORKER = Path(__file__).with_name("worker.py").resolve()
 PROJECT_ROOT = WORKER.parents[1]
 logger = get_logger("Parallax SLAI Controller")
@@ -229,6 +229,7 @@ class SLAIController:
                 stage = Path(self._staging.name).resolve()
                 for relative in ("controllers/worker.py", "controllers/protocol.py",
                                  "controllers/startup_diagnostics.py", "controllers/worker_io.py",
+                                 "controllers/planning_runtime.py",
                                  "utils/pp_helpers.py", "utils/pp_errors.py"):
                     target = stage / relative
                     target.parent.mkdir(exist_ok=True)
@@ -243,7 +244,7 @@ class SLAIController:
                 env["XDG_CONFIG_HOME"] = str(home / "config")
                 env["XDG_DATA_HOME"] = str(home / "data")
                 self._transport = WorkerTransport(
-                    [str(self.python), "-I", "-X", "utf8", "-u", str(stage / "controllers/worker.py"),
+                    [str(self.python), "-I", "-X", "utf8", "-B", "-u", str(stage / "controllers/worker.py"),
                      str(self.checkout), self.revision],
                     cwd=self.checkout, env=env, max_frame=MAX_FRAME,
                 )

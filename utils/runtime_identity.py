@@ -6,17 +6,32 @@ from pathlib import Path
 import re
 import subprocess
 
-# SLAI tracks some generated diagnostics; changing them must not invalidate a
-# local match. These are output files/directories, not agent source or config.
+# Local play fingerprints runtime inputs, not unrelated applications or data.
+# Planning persistence is isolated in the worker's private configuration;
+# the shared legacy statistics and checkpoints are not controller inputs.
+_INPUTS = ("src", "applications/tools", "checkpointing", "logs", "configs",
+           "config", "templates", "model", "requirements.txt", "pyproject.toml", "uv.lock")
 _OUTPUTS = ("logs/run.log", "logs/parsed_metrics.json", "logs/runtime/**",
-            "logs/audit/**", "logs/training/**")
+            "logs/audit/**", "logs/training/**",
+            "src/agents/planning/checkpoints/**",
+            "src/agents/planning/models/heuristic_performance.joblib")
+
+
+def bind_runtime_identity(stored: str, current: str, *, completed_rounds: int) -> str:
+    """Finalize an unplayed native match, never rewrite executed provenance."""
+    if stored == current:
+        return stored
+    if (completed_rounds == 0 and stored.startswith(("local:", "local-v2:"))
+            and current.startswith("local-v2:")):
+        return current
+    raise ValueError("The SLAI runtime differs from this played or pinned match. Start a new match to use the current runtime.")
 
 
 def checkout_identity(root: Path, reviewed: frozenset[str], *, local: bool = False) -> str:
     """Return a reviewed commit or a distinct, non-qualified local identity.
 
-    Local fingerprints bind HEAD, tracked working-tree changes and nonignored
-    files in the agent/shared-tool/logging source trees. They are provenance,
+    Local v2 fingerprints bind HEAD, tracked working-tree changes and nonignored
+    files in the runtime input trees. They are provenance,
     not a sandbox or proof of the complete Python environment's reproducibility.
     """
     root = root.resolve(strict=True)
@@ -37,16 +52,15 @@ def checkout_identity(root: Path, reviewed: frozenset[str], *, local: bool = Fal
             raise ValueError("Formal qualification requires clean tracked SLAI files.")
         return revision
 
-    exclusions = tuple(":(exclude)" + name for name in _OUTPUTS)
-    # Exclude the nested application itself, whose commits are independent.
+    exclusions = tuple(":(exclude)" + name for name in _OUTPUTS) + (
+        ":(glob,exclude)**/__pycache__/**", ":(glob,exclude)**/*.pyc")
     diff = git("diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
-               "--no-renames", "HEAD", "--", ".", *exclusions,
-               ":(exclude)applications/Parallax_Protocol")
+               "--no-renames", "HEAD", "--", *_INPUTS, *exclusions)
     digest = sha256()
     digest.update(len(diff).to_bytes(8, "big"))
     digest.update(diff)
     files = git("ls-files", "--others", "--exclude-standard", "-z", "--",
-                "src", "applications/tools", "logs", *exclusions)
+                *_INPUTS, *exclusions)
     for name in sorted(filter(None, files.split(b"\0"))):
         path = root / name.decode("utf-8")
         if not path.is_file():
@@ -58,4 +72,4 @@ def checkout_identity(root: Path, reviewed: frozenset[str], *, local: bool = Fal
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 content.update(block)
         digest.update(content.digest())
-    return f"local:{revision}:{digest.hexdigest()}"
+    return f"local-v2:{revision}:{digest.hexdigest()}"
