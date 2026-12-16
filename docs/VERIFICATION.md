@@ -2,8 +2,10 @@
 
 ## Decision
 
-**Not qualified for release or SLAI agent integration.** This is a corrective
-source audit and limited executed verification, not a full integration pass.
+**Not qualified for release or SLAI agent integration.** Local production
+engine, storage, HTTP and scenario qualification have now passed; real browser
+acceptance and the supported CI matrix remain open. See the latest execution
+record below. The initial source audit is retained as historical evidence.
 The inspected main baseline is
 `6459faef4343ddbc06eadcbd58c202a7277579aa59c5ae01e3ece15ea82ba192`
 (merged PR #7). The compatible SLAI foundation remains pinned to
@@ -24,7 +26,7 @@ were retrieved and inspected. No dependency substitute was introduced.
 | V07 | P1 | Unicode bytes fixtures relied on unrecognized Python escapes. | Use explicit raw bytes for JSON Unicode escapes; forced compilation treats SyntaxWarning as error. |
 | V08 | P0 | Scenario qualification was manual-only; no successful CI evidence. | Routine qualification step now fails CI on unmet provisional gate; manual profiling retained; independent Node contract job and report artifact. Runner availability unresolved. |
 
-## Executed evidence (limited scope)
+## Initial executed evidence (historical, limited scope)
 
 1. Baseline production retry function: reproduced acceptance of a JSON array
    endpoint with otherwise valid fields.
@@ -50,7 +52,7 @@ were retrieved and inspected. No dependency substitute was introduced.
    balances 68/27/16 and faction trust 64/68/48 (Helios/Meridian/Verdant).
    These are derived expected values, not an observed engine run.
 
-## Blocked execution
+## Initial blocked execution (historical)
 
 Main CI run [49771050320](https://github.com/The-Outsider-97/Parallax_Protocol/actions/runs/49771050320)
 reports failure in four Windows/Ubuntu Python 3.11/3.12 jobs. Sampled job
@@ -60,7 +62,7 @@ or claim an infrastructure-only problem. Direct git checkout in the local
 environment fails DNS for github.com. Consequently no full imported Python
 suite, application startup, real SQLite lifecycle, real Chromium acceptance,
 reference-policy victory, complete qualification report or performance
-measurement has been obtained in this audit.
+measurement had been obtained at that initial audit checkpoint.
 
 ## Required gates
 
@@ -86,9 +88,10 @@ Record commit IDs, interpreter, OS, machine, exact scenario and policy versions,
 actual test output and report hashes. Browser acceptance and scenario balance
 must both pass independently. Never upload private replay bytes to public CI.
 
-P0 remaining: complete real engine/API/database/browser execution; verify
-actual policy trajectories and standard-scenario victory; fix reproduced
-failures. P1 remaining: performance and graph-size measurements, independent
+Initial P0 targets (engine/API/database execution, actual policy trajectories,
+standard-scenario victory, and reproduced stale-batch failure) are addressed
+by the local execution record below. Browser acceptance and the supported CI
+matrix are still open. P1 remaining: performance and graph-size measurements, independent
 cross-runtime replay fixtures, broader scenario/seed-free configuration
 sensitivity, hypothesis coverage/diversity, crash interruption rather than
 clean restart alone, adversarial HTTP/concurrency, and human accessibility
@@ -109,3 +112,112 @@ claim is made. The game rules and current scenario tuning are unchanged.
 
 These references justify verification methodology, not Parallax's performance,
 balance or release status.
+
+## Integrated execution follow-up — 2026-12-16
+
+Tested initial PR head `128156e16f8c28ae14106e7711a6852931de56f2191f7efbfbec974c71a1d719`;
+corrected code/test revision `b9a3f29b9fc88d5736fe9535296603d577ba7e10f62d5d8ba6c1517c2fd3156a`. SLAI pin remains
+`c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e`. Direct checkout remained unavailable.
+The complete exercised production modules, shipped configuration and all four
+Python regression modules were transferred individually from repository contents
+and checked against normalized character lengths and FNV-1a checksums. The
+correction was applied locally, executed, and the same changed contents were
+committed after matching those checksums. This is not a full Git checkout or
+cryptographic attestation of the repository tree. No substitute config loader,
+engine, API server, database, or runtime dependency was used.
+
+Environment: Linux x86-64, Python 3.13.5, SQLite 3.46.1, PyYAML 6.0.3,
+Node 22.16.0. This environment differs from the supported CI Python 3.11/3.12
+matrix and CI-pinned PyYAML version.
+
+### Reproduced defect V09 (P0) and remediation
+
+The initial engine suite returned 30 passing tests and one error:
+`test_permutation_and_stale_commitment` raised ResourceConflictError when
+resolving a prior-round LockedBatch, rather than MatchStateError. A separate
+same-round stale-observation-token test with zero available resources also
+reproduced the wrong exception. Root cause: revalidating actions against the
+current budget preceded checking the commitment identity.
+
+`core/actions.py` now validates phase/type, round and observation identity
+before canonical action/budget revalidation, sharing the existing public
+validation context. `core/rules.py` resolves the revalidated canonical batch.
+`tests/test_engine.py` adds the same-round stale-token case and checks state
+digest preservation. Both stale cases reproduced before and passed after.
+All ten qualification replay byte strings, full deterministic metrics and
+repetition fingerprints remained identical across the correction.
+
+### Local execution results after correction
+
+| Gate | Actual result |
+| --- | --- |
+| Python forced compilation, SyntaxWarning treated as error | Pass |
+| Engine unittest methods | 32/32 |
+| Application/HTTP unittest methods | 19/19 |
+| Utilities unittest methods | 15/15 |
+| Evaluation unittest methods | 7/7 |
+| Full Python discovery, single combined run | 73/73; 0 failures, errors or skips; 12.322 s |
+| Actual Node syntax and client-contract script | Pass; 82/82 assertions |
+| Production launcher with private data directory | Exit 0; one validated scenario; database integrity OK |
+| `--qualify --repeat 3 --profile --memory --storage` | Exit 0; all six checks true; 30 headless executions; 10 persistent missions |
+| Persistent versus headless replay | 10/10 byte-identical; 309 verified receipts |
+| Pre-/post-correction replay equivalence | 10/10 byte-identical |
+| Chromium acceptance | Blocked at initial navigation; see below |
+
+Scenario kappa-01, policy reference-2, rules pp-core-1; scenario SHA-256
+`cade9979d8f988db3f7f7679923f980b50157d2af002e79cc4aa18aeee4fa014`.
+The actual engine matched the independent first-round idle oracle in the
+initial audit. Four named observation-only policies won (three distinct
+winning replay byte strings; preventive and lookahead produced the same
+replay). No idle or single-mechanic stress victory occurred.
+
+| Policy | Outcome | Rounds | Final stability |
+| --- | --- | ---: | ---: |
+| Idle | Collapse | 9 | 6% |
+| Reactive | Victory | 12 | 60% |
+| Preventive | Victory | 12 | 64% |
+| Workload | Collapse | 9 | 5% |
+| Diplomacy | Collapse | 9 | 6% |
+| Combined | Victory | 12 | 69% |
+| Lookahead | Victory | 12 | 64% |
+| Reserve-only | Collapse | 9 | 6% |
+| Negotiate-only | Collapse | 9 | 6% |
+| Shed-only | Collapse | 10 | 8% |
+
+Initial-snapshot post-correction benchmark (3 timing samples, separate
+allocation-tracing execution): observation 22,023 ns / 4,264 traced bytes;
+canonical serialization 218,758 ns / 23,634 bytes; legal intents 502,453 ns /
+23,458 bytes; bounded forecast 4,733,624 ns / 38,393 bytes. Forecast sampled
+8 hypotheses, visited 15 search nodes, was not exhaustive. These are local
+microbenchmarks, not process RSS or worst-case latency; no scalability or
+optimization superiority claim. Full persistent policy paths took approximately
+0.845–2.435 seconds each when summing measured stages.
+
+Local evidence artifact SHA-256:
+- Combined regression log: `74d2e6faf41e79e05781a16772dae20bd04230c1881144b181cd0f801a23cf70`.
+- Post-correction evaluator report.json: `1efa683d397d8fefee3f791d9f4741b0de4570c7be3c1d3ed4a48f912da76394`.
+
+The report and regression log were provided separately; no private replay
+payload was uploaded to the repository.
+
+### Remaining release blockers
+
+PR workflow [49773279771](https://github.com/The-Outsider-97/Parallax_Protocol/actions/runs/49773279771)
+failed all five jobs, including the independent Node job; step lists were
+empty and the sampled logs were unavailable (404 BlobNotFound). The cause
+remains unestablished. Do not treat local pass results as a green CI matrix.
+
+The exact browser acceptance script was attempted with locally installed
+Playwright 1.57.0 and system Chromium 144.0.7559.96 (the bundled browser was
+absent). Chromium launched, but navigation to the authenticated loopback
+application failed with ERR_BLOCKED_BY_ADMINISTRATOR. No browser policy was
+disabled or bypassed. The graphical lifecycle is unverified. Run the
+unmodified acceptance script with the CI-pinned Playwright/browser and
+permitted local loopback access on the supported environment.
+
+Remain draft pending real browser acceptance, supported Windows/Ubuntu
+Python 3.11/3.12 checks and retrievable CI evidence. Clean restart evidence
+does not certify power-loss durability; this one-scenario portfolio does
+not certify human fairness, optimality, adversarial security or live SLAI
+agent orchestration. No scenario tuning or gameplay mechanics were changed
+during this execution follow-up.
