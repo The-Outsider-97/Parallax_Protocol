@@ -15,13 +15,16 @@ import traceback
 def main() -> int:
     if len(sys.argv) != 3:
         return 2
-    sys.stdout.flush()
-    with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as output:
-        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # Isolated Python omits the script directory; load only the staged helper.
+    stage = str(Path(__file__).resolve().parents[1])
+    sys.path.insert(0, stage)
+    from controllers.worker_io import protocol_output
+
+    with protocol_output() as output:
         # -I ignores ambient Python paths. The selected SLAI root takes
         # precedence over Parallax's legacy browser src namespace.
         root = Path(sys.argv[1]).resolve(strict=True)
-        sys.path[:0] = [str(root), str(Path(__file__).resolve().parents[1])]
+        sys.path.insert(0, str(root))
         from controllers.protocol import (
             valid_runtime_identity, AGENT_OPERATIONS, INTENTS, write_frame, read_frame, request, binding,
             startup_message,

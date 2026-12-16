@@ -66,7 +66,7 @@ class WorkerTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             for relative in ("controllers/worker.py", "controllers/protocol.py",
-                             "controllers/startup_diagnostics.py",
+                             "controllers/startup_diagnostics.py", "controllers/worker_io.py",
                              "utils/pp_helpers.py", "utils/pp_errors.py"):
                 target = stage / relative
                 target.parent.mkdir(exist_ok=True)
@@ -81,7 +81,7 @@ class WorkerTransportTests(unittest.TestCase):
             for mode in ("reasoning", "full"):
                 with self.subTest(mode=mode):
                     worker = WorkerTransport(
-                        [sys.executable, "-I", "-u", str(stage / "controllers/worker.py"),
+                        [sys.executable, "-I", "-X", "utf8", "-u", str(stage / "controllers/worker.py"),
                          str(stage), SLAI_REVISION], cwd=stage,
                         env={**os.environ, "PARALLAX_WORKER_MODE": mode}, max_frame=MAX_FRAME)
                     try:

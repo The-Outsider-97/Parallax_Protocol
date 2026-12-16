@@ -228,7 +228,7 @@ class SLAIController:
                 self._staging = tempfile.TemporaryDirectory(prefix="parallax-worker-")
                 stage = Path(self._staging.name).resolve()
                 for relative in ("controllers/worker.py", "controllers/protocol.py",
-                                 "controllers/startup_diagnostics.py",
+                                 "controllers/startup_diagnostics.py", "controllers/worker_io.py",
                                  "utils/pp_helpers.py", "utils/pp_errors.py"):
                     target = stage / relative
                     target.parent.mkdir(exist_ok=True)
@@ -243,7 +243,7 @@ class SLAIController:
                 env["XDG_CONFIG_HOME"] = str(home / "config")
                 env["XDG_DATA_HOME"] = str(home / "data")
                 self._transport = WorkerTransport(
-                    [str(self.python), "-I", "-u", str(stage / "controllers/worker.py"),
+                    [str(self.python), "-I", "-X", "utf8", "-u", str(stage / "controllers/worker.py"),
                      str(self.checkout), self.revision],
                     cwd=self.checkout, env=env, max_frame=MAX_FRAME,
                 )
