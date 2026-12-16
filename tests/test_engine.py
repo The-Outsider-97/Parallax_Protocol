@@ -20,7 +20,7 @@ from core.rules import (
 )
 from core.scenario import load_scenario, load_scenarios, parse_scenario, parse_tuning
 from core.state import (
-    Action, Event, Resources, ZERO, assert_invariants, state_digest, to_primitive, true_stability,
+    Action, Event, Resources, ZERO, assert_invariants, classify_outcome, state_digest, to_primitive, true_stability,
 )
 from services.forecast import ForecastPoint, build_hypotheses, forecast
 from services.match import MissionSession
@@ -443,6 +443,77 @@ class LifecycleTests(EngineFixture):
         self.assertEqual((result.phase, result.outcome, result.last_completed), ("terminal", "collapse", 1))
         self.assertEqual(result.unserved, scenario.initial_workload)
         self.assertEqual(result.cumulative_service, 0)
+
+    def test_independent_first_round_idle_oracle(self):
+        # Hand-derived from the shipped profile, not from another engine
+        # invocation. This pins rule arithmetic independently of replay.
+        # Incoming pressure: 29,91,24,88,29,60. Growth: 3,4,9,4,4,3.
+        state = step(self.fresh(), ())
+        self.assertEqual((state.round, state.last_completed, state.phase, state.outcome),
+                         (1, 1, "review", "active"))
+        self.assertEqual(tuple((r.id, r.strain, r.load, r.integrity, r.offline, r.compromised)
+                               for r in state.relays), (
+            ("A2", 43, 6, 90, False, False),
+            ("B1", 18, 5, 95, False, False),
+            ("C4", 75, 7, 70, False, True),
+            ("D3", 22, 4, 88, False, False),
+            ("E2", 54, 6, 80, False, False),
+            ("F6", 27, 5, 92, False, False),
+        ))
+        self.assertEqual(state.resources, Resources(68, 27, 16))
+        self.assertEqual(tuple((f.id, f.trust) for f in state.factions),
+                         (("helios", 64), ("meridian", 68), ("verdant", 48)))
+        h = state.history[0]
+        self.assertEqual((h.stability, h.delivered, h.demand, h.offline, h.discrepancy),
+                         (60, 33, 20, 0, 2))
+        self.assertEqual(tuple((r.id, r.strain, r.load, r.verified) for r in h.readings), (
+            ("A2", 40, 6, False), ("B1", 20, 5, False),
+            ("C4", 50, 5, False), ("D3", 20, 4, False),
+            ("E2", 50, 6, False), ("F6", 30, 5, False),
+        ))
+        self.assertEqual(state.cumulative_service, 20)
+        self.assertEqual(state.gross_spent, ZERO)
+        self.assertEqual(restore_replay(build_replay(state)), state)
+
+    def test_outcome_boundary_truth_table(self):
+        t = self.scenario.tuning
+        good = (t.hostile_trust + 1,) * 3
+        hostile = (t.hostile_trust,) * 3
+        cases = (
+            (1, 2, 4, 0, 0, good, 20, 20, "collapse"),
+            (1, 2, 4, 100, 4, good, 20, 20, "collapse"),
+            (1, 2, 4, 100, 0, hostile, 20, 20, "collapse"),
+            (1, 2, 4, 100, 0, good, 20, 20, "active"),
+            (2, 2, 4, t.victory_stability, 0, good, 20, 20, "victory"),
+            (2, 2, 4, t.victory_stability - 1, 0, good, 20, 20, "complete"),
+            (2, 2, 4, 100, 0, good, 19, 20, "complete"),
+            (2, 2, 4, 100, 1, good, 20, 20, "complete"),
+            (2, 2, 4, 100, 0, (t.hostile_trust, *good[1:]), 20, 20, "complete"),
+        )
+        for *args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(classify_outcome(t, *args), expected)
+
+    def test_invariants_reject_false_outcomes_and_resolved_telemetry(self):
+        active = step(self.fresh(), ())
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(active, phase="terminal", outcome="collapse"))
+        record = active.history[-1]
+        for patch in (
+            {"delivered": record.delivered + 1},
+            {"discrepancy": record.discrepancy + 1},
+            {"readings": (replace(record.readings[0], strain=record.readings[0].strain + 1),
+                          *record.readings[1:])},
+        ):
+            with self.subTest(patch=patch), self.assertRaises(StateInvariantError):
+                assert_invariants(replace(active, history=(replace(record, **patch),)))
+        scenario = replace(self.scenario, rounds=1, demand=(20,), events=(),
+                           relays=tuple(replace(r, strain=0, compromised=False)
+                                        for r in self.scenario.relays))
+        terminal = step(self.fresh(scenario), ())
+        self.assertEqual(terminal.outcome, "victory")
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(terminal, outcome="complete"))
 
     def test_invariants_reject_history_ledger_and_event_corruption(self):
         arrivals = (event("arrival", 1, "workload", None, None, 7),
