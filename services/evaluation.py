@@ -29,7 +29,7 @@ from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInva
 from utils.pp_helpers import canonical_json_bytes
 
 Policy = Callable[[Observation], tuple[Action, ...]]
-POLICY_VERSION = "reference-1"
+POLICY_VERSION = "reference-2"
 LOOKAHEAD_HORIZON = 2
 LOOKAHEAD_HYPOTHESES = 8
 LOOKAHEAD_NODES = 100000
@@ -168,11 +168,11 @@ def lookahead(obs: Observation) -> tuple[Action, ...]:
         projection = forecast(obs, locked.actions, horizon=LOOKAHEAD_HORIZON,
                               max_hypotheses=LOOKAHEAD_HYPOTHESES, node_budget=LOOKAHEAD_NODES)
         points = projection.points
-        # Early termination before the deadline means collapse. At the final
-        # round terminal samples are expected, so assess service and stability.
-        early = sum(p.terminal_samples for p in points if p.round < obs.rounds)
+        # Collapse remains failure on the final round. The prior early-only
+        # count treated final collapse, completion and victory identically.
         score = (
-            -early,
+            -sum(p.collapse_samples for p in points),
+            sum(p.victory_samples for p in points),
             -max(p.offline_range[1] for p in points),
             -sum(max(0, p.demand - p.delivered_range[0]) for p in points),
             min(p.stability_range[0] for p in points),
