@@ -22,7 +22,7 @@ from core.scenario import load_scenario, load_scenarios, parse_scenario, parse_t
 from core.state import (
     Action, Event, Resources, ZERO, assert_invariants, classify_outcome, state_digest, to_primitive, true_stability,
 )
-from services.forecast import ForecastPoint, build_hypotheses, forecast
+from services.forecast import ForecastPoint, build_hypotheses, forecast, forecast_many
 from services.match import MissionSession
 from services.replay import build_debrief, build_replay, restore_replay
 from utils.config_loader import load_global_config
@@ -454,6 +454,8 @@ class InformationTests(EngineFixture):
                 obs.demand_schedule[round_no - 1], sum(d.outcome != "active" for d in group),
                 reports, sum(d.outcome == "collapse" for d in group),
                 sum(d.outcome == "victory" for d in group),
+                tuple((f.id, *extent([d.factions[i].trust for d in group]))
+                      for i, f in enumerate(group[0].factions)),
             ))
         self.assertEqual(projection.points, tuple(expected))
         self.assertEqual(projection, forecast(obs, actions, horizon=horizon, max_hypotheses=limit))
@@ -477,6 +479,14 @@ class InformationTests(EngineFixture):
             self.assertEqual((point.collapse_samples, point.victory_samples),
                              tuple(value * point.samples for value in expected))
             self.assertEqual(point.samples, projection.hypothesis_count)
+
+    def test_shared_forecast_hypotheses_match_individual_calls(self):
+        obs = observe(self.fresh())
+        candidates = ((), (Action("stabilize", "A2"),), (Action("negotiate", "meridian"),))
+        self.assertEqual(forecast_many(obs, candidates, horizon=2, max_hypotheses=8),
+                         tuple(forecast(obs, a, horizon=2, max_hypotheses=8) for a in candidates))
+        with self.assertRaises(InvalidActionError):
+            forecast_many(obs, candidates * 11)
 
     def test_forecast_budget_no_fabricated_projection(self):
         obs = observe(self.fresh())

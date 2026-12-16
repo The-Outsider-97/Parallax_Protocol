@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import islice, product
 
-from core.actions import validate_batch
+from core.actions import LockedBatch, validate_batch
 from core.economy import reserve_income
 from core.network import complete_repairs, delivered_service
 from core.observation import Observation, RelayView, ghost_load_distortion, observation_digest, readings
@@ -41,6 +41,7 @@ class ForecastPoint:
     readings: tuple[tuple[str, int, int, int, int], ...]
     collapse_samples: int
     victory_samples: int
+    faction_trust_ranges: tuple[tuple[str, int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ def _accumulate(point: ForecastPoint | None, result: RoundDynamics,
             demand, terminal,
             tuple((r.id, r.strain, r.strain, r.load, r.load) for r in result.readings),
             int(result.outcome == "collapse"), int(result.outcome == "victory"),
+            tuple((f.id, f.trust, f.trust) for f in result.factions),
         )
     reports = tuple(
         (rid, *_extend((lo_s, hi_s), r.strain), *_extend((lo_l, hi_l), r.load))
@@ -221,6 +223,8 @@ def _accumulate(point: ForecastPoint | None, result: RoundDynamics,
         demand, point.terminal_samples + terminal, reports,
         point.collapse_samples + int(result.outcome == "collapse"),
         point.victory_samples + int(result.outcome == "victory"),
+        tuple((fid, *_extend((lo, hi), f.trust))
+              for (fid, lo, hi), f in zip(point.faction_trust_ranges, result.factions, strict=True)),
     )
 
 
@@ -231,14 +235,35 @@ def forecast(observation: Observation, actions=(), *, horizon: int = 5,
     No oracle state parameter exists. No unsupported probabilities or fake
     fallback projection are emitted when the search budget yields no samples.
     """
+    return forecast_many(observation, (actions,), horizon=horizon,
+                         max_hypotheses=max_hypotheses, node_budget=node_budget)[0]
+
+
+def forecast_many(observation: Observation, candidates: tuple, *, horizon: int = 5,
+                  max_hypotheses: int = 64, node_budget: int = 100000) -> tuple[Forecast, ...]:
+    """Project up to 30 legal batches on one identical public hypothesis set.
+
+    This shares search work within a single call, never across observations.
+    A caller cannot inject hidden hypotheses or alter the authoritative kernel.
+    """
     if type(horizon) is not int or not 1 <= horizon <= 20:
         raise InvalidActionError("Forecast horizon must be from 1 to 20 rounds.")
-    batch = validate_batch(observation, actions)
+    if type(candidates) is not tuple or not 1 <= len(candidates) <= 30:
+        raise InvalidActionError("Forecast candidate count must be from 1 to 30.")
+    # Bound total projection work as well as the shared search.
+    if type(max_hypotheses) is not int or len(candidates) * max_hypotheses * horizon > 655360:
+        raise InvalidActionError("Forecast projection budget exceeded.")
+    batches = tuple(validate_batch(observation, actions) for actions in candidates)
     hypotheses = build_hypotheses(observation, max_hypotheses=max_hypotheses, node_budget=node_budget)
     if not hypotheses.states:
         if hypotheses.exhaustive:
             raise StateInvariantError("No current-snapshot hypothesis is consistent with the meters.")
         raise InvalidActionError("Forecast search budget exhausted before finding a consistent hypothesis.")
+    return tuple(_project(observation, batch, hypotheses, horizon) for batch in batches)
+
+
+def _project(observation: Observation, batch: LockedBatch, hypotheses: Hypotheses,
+             horizon: int) -> Forecast:
     s, t = observation, observation.tuning
     horizon_end = min(s.rounds, s.round + horizon - 1)
     results: dict[int, ForecastPoint] = {}

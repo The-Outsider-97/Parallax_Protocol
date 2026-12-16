@@ -26,7 +26,6 @@ def main() -> int:
             VERSION, SLAI_REVISION, INTENTS, frame, read_frame, request, binding,
         )
         from applications.tools.agents import AgentHub, AgentSpec
-        from src.agents.planning.planning_types import Task, TaskType
 
         specs = (
             AgentSpec("reasoning", "Reasoning Agent", "reasoning_agent", "ReasoningAgent", "Public evidence inference"),
@@ -68,20 +67,21 @@ def main() -> int:
                     emit("grid", "maintain")
                 return out
             reasoner.add_rule(inference, "parallax_public_evidence", 1.0)
-            tasks = {}
+            goal = None
             if planner is not None:
+                from src.agents.planning.planning_types import Task, TaskType
+                methods = []
                 for intent in INTENTS:
-                    name = "pp_" + intent
-                    # HTN decomposition is advisory, never task execution.
-                    # The precondition is supplied by the actual game validator.
-                    primitive = Task(name + "_select", TaskType.PRIMITIVE,
-                                     id=name + "_select", duration=1.0,
+                    name = "pp_" + intent + "_select"
+                    # Competing HTN methods select an intent only when public
+                    # evidence and at least one legal candidate support it.
+                    primitive = Task(name, TaskType.PRIMITIVE, id=name, duration=1.0,
                                      preconditions=[lambda s, i=intent: s.get(i) is True],
                                      effects=[])
-                    task = Task(name, TaskType.ABSTRACT, id=name,
-                                methods=[[primitive]], duration=1.0)
-                    planner.register_task(task)
-                    tasks[intent] = task
+                    methods.append([primitive])
+                goal = Task("pp_turn", TaskType.ABSTRACT, id="pp_turn",
+                            methods=methods, duration=1.0)
+                planner.register_task(goal)
         except Exception:
             traceback.print_exc(file=sys.stderr)
             output.write(frame({"protocol": VERSION, "status": "error", "error": "dependency_missing"}))
@@ -124,17 +124,19 @@ def main() -> int:
                 if planner is not None:
                     stage = "planning"
                     with hub.timed("Planning Agent", "decompose_task", req["request_id"]):
-                        facts = {i: i in available for i in INTENTS}
+                        supported = available.intersection(conclusions)
+                        # No inferred feasible intent: explicit hold is the
+                        # domain plan, not an agent failure or NPC substitution.
+                        if not supported:
+                            supported = {"hold"}
+                        facts = {i: i in supported for i in INTENTS}
                         planner.world_state = dict(facts)
                         planner.memo_table.clear()
-                        intent = None
-                        for i in priority:
-                            plan = planner.decompose_task(tasks[i].copy(), dict(facts))
-                            if plan and [t.name for t in plan] == ["pp_" + i + "_select"]:
-                                intent = i
-                                break
-                        if intent is None:
+                        plan = planner.decompose_task(goal.copy(), dict(facts))
+                        names = {f"pp_{i}_select": i for i in supported}
+                        if not plan or len(plan) != 1 or plan[0].name not in names:
                             raise RuntimeError("No feasible intent decomposition")
+                        intent = names[plan[0].name]
                 else:
                     intent = priority[0]
                 result = {"intent": intent, "targets": targets,
