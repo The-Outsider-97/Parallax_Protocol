@@ -23,12 +23,12 @@ def main() -> int:
         root = Path(sys.argv[1]).resolve(strict=True)
         sys.path[:0] = [str(root), str(Path(__file__).resolve().parents[1])]
         from controllers.protocol import (
-            SLAI_ALLOWED_REVISIONS, AGENT_OPERATIONS, INTENTS, write_frame, read_frame, request, binding,
+            valid_runtime_identity, AGENT_OPERATIONS, INTENTS, write_frame, read_frame, request, binding,
             startup_message,
         )
         mode = os.environ.get("PARALLAX_WORKER_MODE", "")
         revision = sys.argv[2]
-        if mode not in ("reasoning", "full") or revision not in SLAI_ALLOWED_REVISIONS:
+        if mode not in ("reasoning", "full") or not valid_runtime_identity(revision):
             return 2
         try:
             from applications.tools.agents import AgentHub, AgentSpec

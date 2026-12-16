@@ -41,6 +41,16 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     startup_response(bad, SLAI_REVISION, mode)
 
+    def test_local_runtime_identity_binding(self):
+        identity = "local:" + "a" * 40 + ":" + "b" * 64
+        ready = startup_message(identity, "full")
+        self.assertEqual(startup_response(ready, identity, "full"), ready)
+        with self.assertRaises(ValueError):
+            startup_response(ready, SLAI_REVISION, "full")
+        for invalid in ("a" * 40, "local:invalid", identity + "extra", None):
+            with self.assertRaises(ValueError):
+                startup_message(invalid, "full")
+
     def test_write_frame_short_write_and_flush(self):
         class ShortWriter(BytesIO):
             flushed = False

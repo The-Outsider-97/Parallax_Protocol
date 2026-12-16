@@ -876,7 +876,7 @@ python -m app --check
 python -m app
 ```
 
-The launcher automatically discovers the parent SLAI root before importing shared tools and uses the active Python interpreter for agent workers. No manual `PYTHONPATH` or second checkout is needed in this layout. SLAI-powered modes still require a reviewed clean SLAI revision and real agent dependencies; successful agent execution must be qualified separately. Explicit `--slai-checkout` and `--slai-python` overrides remain available for independent evaluation. Standalone development can still use the import-path configuration below.
+The launcher automatically discovers the parent SLAI root before importing shared tools and uses the active Python interpreter for agent workers. No manual `PYTHONPATH` or second checkout is needed in this layout. Native gameplay uses the actual parent SLAI runtime, including local tracked modifications, with a separate `local:<HEAD>:<fingerprint>` identity. Formal qualification and external checkout overrides still require a clean reviewed revision. Real agent dependencies remain required; a local runtime identity is not a qualification certificate. Generated diagnostic logs do not invalidate local matches, but changes to the recorded runtime fingerprint prevent further rounds on a frozen match. Explicit `--slai-checkout` and `--slai-python` overrides remain available for independent evaluation. Standalone development can still use the import-path configuration below.
 
 ### Historical standalone prototype
 

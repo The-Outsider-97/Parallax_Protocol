@@ -9,7 +9,7 @@ export async function request<T>(path: string, body?: object): Promise<T> {
   const data = await res.json();
   if (res.ok && data?.ok === true && 'data' in data) return data.data as T;
   const known = data?.ok === false && typeof data.error?.message === 'string';
-  throw new ApiError(known ? data.error.message : 'Unexpected response; reload or retry the exact command.', known && [400,403,404,409,413,422].includes(res.status));
+  throw new ApiError(known ? data.error.message : 'Unexpected response; reload or retry the exact command.', known && ([400,403,404,409,413,422].includes(res.status) || (res.status === 503 && data.error.code === 'pp_controller_dependency_missing') || (res.status === 502 && ['pp_controller_execution','pp_controller_protocol'].includes(data.error.code)) || (res.status === 504 && data.error.code === 'pp_controller_timeout')));
 }
 export async function submit(cmd: Command): Promise<Receipt> {
   const receipt = await request<unknown>(cmd.path, cmd.body);

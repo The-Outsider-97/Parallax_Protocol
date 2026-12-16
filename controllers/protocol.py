@@ -68,8 +68,14 @@ def write_frame(stream, value: dict) -> None:
     stream.flush()
 
 
+def valid_runtime_identity(value: object) -> bool:
+    """A reviewed revision or an explicitly unqualified native runtime fingerprint."""
+    return isinstance(value, str) and (value in SLAI_ALLOWED_REVISIONS or
+        re.fullmatch(r"local:[0-9a-f]{40}:[0-9a-f]{64}", value) is not None)
+
+
 def startup_message(revision: str, mode: str, *, error: str | None = None) -> dict:
-    if revision not in SLAI_ALLOWED_REVISIONS or mode not in ("reasoning", "full"):
+    if not valid_runtime_identity(revision) or mode not in ("reasoning", "full"):
         raise ValueError("Invalid worker startup identity.")
     identity = {"protocol": VERSION, "revision": revision, "mode": mode}
     if error is not None:

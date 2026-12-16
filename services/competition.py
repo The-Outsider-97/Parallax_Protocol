@@ -15,7 +15,8 @@ from typing import Any
 from controllers.base import decide
 from controllers.npc import investigative, POLICY_VERSION as NPC_VERSION
 from controllers.slai import AgentCall, SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
-from controllers.protocol import AGENT_OPERATIONS, INTENTS, SLAI_ALLOWED_REVISIONS
+from controllers.protocol import AGENT_OPERATIONS, INTENTS, valid_runtime_identity
+from utils.slai_runtime import worker_checkout_allowed
 from core.actions import legal_intents, operations
 from core.observation import observe, observation_digest
 from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
@@ -61,7 +62,9 @@ class ControllerRuntime:
             raise ControllerDependencyError("Configure an explicit SLAI interpreter and checkout.")
         if not self.python.is_file():
             raise ControllerDependencyError("SLAI interpreter is unavailable.")
-        return _check_checkout(self.checkout)
+        if not worker_checkout_allowed(self.checkout):
+            raise ControllerDependencyError("Use the native SLAI parent or a separate worker checkout.")
+        return _check_checkout(self.checkout, allow_local=True)
 
     def actions(self, kind: str, observation, revision: str | None, side: str):
         if kind == "N":
@@ -70,7 +73,7 @@ class ControllerRuntime:
             raise ControllerDependencyError("Unsupported autonomous controller.")
         if self.python is None or self.checkout is None:
             raise ControllerDependencyError("The frozen SLAI runtime is not configured.")
-        with SLAIController(python=self.python, checkout=self.checkout, mode="full") as worker:
+        with SLAIController(python=self.python, checkout=self.checkout, mode="full", allow_local=True) as worker:
             if worker.revision != revision:
                 raise ControllerDependencyError("SLAI runtime changed during startup.")
             actions = decide(worker, observation)
@@ -125,7 +128,7 @@ def assert_pair(pair: Competition) -> None:
     if (pair.mode not in MODES or type(pair.revision) is not int or pair.revision < 0
             or type(pair.canceled) is not bool
             or ("S" in MODES[pair.mode]) != (pair.slai_revision is not None)
-            or (pair.slai_revision is not None and pair.slai_revision not in SLAI_ALLOWED_REVISIONS)
+            or (pair.slai_revision is not None and not valid_runtime_identity(pair.slai_revision))
             or any(type(v) is not str or not v or len(v) > 128 for v in (pair.npc_version, pair.slai_version))
             or type(pair.agent_evidence) is not tuple
             or (pair.left.scenario.qualification_profile == "advanced") != (pair.seed is not None)

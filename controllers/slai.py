@@ -21,7 +21,8 @@ from controllers.protocol import (
 )
 from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, intent_matches, select
 from controllers.transport import WorkerTransport
-from utils.slai_runtime import worker_checkout_allowed
+from utils.slai_runtime import native_slai_root, worker_checkout_allowed
+from utils.runtime_identity import checkout_identity
 from core.observation import Observation, observation_digest
 from core.state import Action
 from utils.pp_errors import (
@@ -108,18 +109,13 @@ class DecisionEvidence:
     search_ms: int
 
 
-def _check_checkout(root: Path) -> str:
+def _check_checkout(root: Path, *, allow_local: bool = False) -> str:
     try:
-        # Bind the actual checkout, not a self-reported version string.
-        def git(*args):
-            return subprocess.run(["git", "-C", str(root), *args], check=True,
-                                  capture_output=True, text=True, timeout=15).stdout.strip()
-        revision = git("rev-parse", "HEAD")
-        if revision not in SLAI_ALLOWED_REVISIONS:
-            raise ControllerDependencyError("SLAI checkout is not a reviewed pinned revision.")
-        if git("status", "--porcelain", "--untracked-files=no"):
-            raise ControllerDependencyError("SLAI tracked files must be clean for revision-bound agent execution.")
-        return revision
+        # Only the actual enclosing installation may use the local identity.
+        local = allow_local and root.resolve() == native_slai_root(PROJECT_ROOT)
+        return checkout_identity(root, SLAI_ALLOWED_REVISIONS, local=local)
+    except ValueError as exc:
+        raise ControllerDependencyError(str(exc)) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise ControllerDependencyError("Could not verify the SLAI checkout revision.") from exc
 
@@ -128,7 +124,8 @@ class SLAIController:
     """Lifecycle and bounded JSON transport. The host still owns all rules."""
 
     def __init__(self, *, python: Path, checkout: Path, mode: str = "full",
-                 startup_timeout: float = 120, decision_timeout: float = 30):
+                 startup_timeout: float = 120, decision_timeout: float = 30,
+                 allow_local: bool = False):
         if mode not in ("reasoning", "full"):
             raise ValueError("Unsupported SLAI controller mode.")
         for value in (startup_timeout, decision_timeout):
@@ -145,6 +142,7 @@ class SLAIController:
             raise ControllerDependencyError("Explicit SLAI interpreter and checkout are required.") from exc
         if not worker_checkout_allowed(self.checkout, PROJECT_ROOT):
             raise ControllerDependencyError("Use the native SLAI parent or a separate worker checkout.")
+        self.allow_local = allow_local
         self.mode = mode
         self.startup_timeout, self.decision_timeout = startup_timeout, decision_timeout
         self._lock = RLock()
@@ -213,7 +211,7 @@ class SLAIController:
                     self._stop()
                     raise ControllerExecutionError("SLAI worker exited.")
                 return
-            self.revision = _check_checkout(self.checkout)
+            self.revision = _check_checkout(self.checkout, allow_local=self.allow_local)
             started = perf_counter_ns()
             # Do not inherit application tokens, PYTHONPATH, model credentials,
             # or arbitrary user-supplied command-line flags.
@@ -285,6 +283,8 @@ class SLAIController:
                 targets = tuple(obs.relays[i].id for i in result["targets"])
                 started = perf_counter_ns()
                 choice = select(obs, pool, intent=result["intent"], targets=targets)
+                if self.allow_local and _check_checkout(self.checkout, allow_local=True) != self.revision:
+                    raise ControllerDependencyError("SLAI runtime changed during the decision; no round was committed.")
                 self.last_decision = DecisionEvidence(
                     req["observation_token"], req["request_id"], result["intent"], targets,
                     tuple(result["agents"]), tuple(result["conclusions"]),
