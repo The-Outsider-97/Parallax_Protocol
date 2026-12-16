@@ -17,7 +17,7 @@ from core.rules import new_game, ranking_key
 from core.scenario import load_scenario
 from core.state import Action, scenario_digest
 from services.evaluation import (
-    POLICIES, POLICY_VERSION, STRESS_POLICIES, evaluate, idle, main,
+    POLICIES, POLICY_VERSION, STRESS_POLICIES, evaluate, evaluate_repeated, idle, main,
     profile_primitives, profile_storage, qualification, summarize,
 )
 from services.replay import restore_replay
@@ -31,11 +31,15 @@ class EvaluationTests(unittest.TestCase):
 
     def test_reference_and_stress_policies_reproduce_verified_terminal_replays(self):
         results = []
+        evidence = []
         for name, policy in POLICIES + STRESS_POLICIES:
             with self.subTest(policy=name):
-                run = evaluate(self.scenario, policy, policy_id=name, policy_version=POLICY_VERSION)
-                repeat = evaluate(self.scenario, policy, policy_id=name, policy_version=POLICY_VERSION)
-                self.assertEqual(run, repeat)
+                repeated = evaluate_repeated(self.scenario, policy, policy_id=name,
+                                             policy_version=POLICY_VERSION, repeat=2)
+                run = repeated.first
+                evidence.append(repeated)
+                self.assertEqual(len(repeated.fingerprints), 2)
+                self.assertEqual(repeated.fingerprints[0], repeated.fingerprints[1])
                 state = restore_replay(run.replay)
                 result = run.result
                 self.assertEqual(state.phase, "terminal")
@@ -57,15 +61,21 @@ class EvaluationTests(unittest.TestCase):
                 results.append(result)
         summary = summarize(tuple(results))
         self.assertEqual(summary["observed_victory"], any(r.outcome == "victory" for r in results))
-        gate = qualification(tuple(results), repeat=2)
+        gate = qualification(tuple(evidence))
         self.assertEqual(gate["checks"]["complete_policy_portfolio"], True)
         self.assertEqual(gate["checks"]["repeated_replay_evidence"], True)
         self.assertEqual(gate["status"], "pass" if all(gate["checks"].values()) else "fail")
         # A partial portfolio cannot qualify, even if its only policy wins.
-        partial = qualification(tuple(results[:1]), repeat=2)
+        partial = qualification(tuple(evidence[:1]))
         self.assertEqual(partial["status"], "fail")
         self.assertFalse(partial["checks"]["complete_policy_portfolio"])
-        self.assertFalse(qualification(tuple(results), repeat=1)["checks"]["repeated_replay_evidence"])
+        truncated = replace(evidence[0], fingerprints=evidence[0].fingerprints[:1],
+                            timings=evidence[0].timings[:1])
+        self.assertFalse(qualification((truncated, *evidence[1:]))["checks"]["repeated_replay_evidence"])
+        altered = replace(evidence[0], fingerprints=(evidence[0].fingerprints[0], ("0" * 64, "0" * 64)))
+        self.assertFalse(qualification((altered, *evidence[1:]))["checks"]["repeated_replay_evidence"])
+        tampered = replace(evidence[0], first=replace(evidence[0].first, replay=b"corrupt"))
+        self.assertFalse(qualification((tampered, *evidence[1:]))["checks"]["repeated_replay_evidence"])
         self.assertEqual(summary["highest_ranked_policies"],
                          sorted(r.policy_id for r in results if r.ranking == max(x.ranking for x in results)))
 
@@ -142,6 +152,10 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(result["replay_sha256"], hashlib.sha256(raw).hexdigest())
             self.assertEqual(restore_replay(raw).outcome, result["outcome"])
             self.assertNotIn("engine_timings_ns", report["runs"][0])
+            self.assertEqual(report["runs"][0]["repeat_count"], 2)
+            self.assertEqual(report["runs"][0]["repeat_evidence"], [
+                {"state_sha256": result["state_sha256"], "replay_sha256": result["replay_sha256"]}
+            ] * 2)
 
 
 if __name__ == "__main__":
