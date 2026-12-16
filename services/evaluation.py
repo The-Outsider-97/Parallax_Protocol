@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import platform
 from statistics import median
 import tempfile
 from time import perf_counter_ns
@@ -25,6 +26,7 @@ from core.state import Action, Resources, Scenario, RULES_VERSION, SCHEMA_VERSIO
 from services.forecast import forecast
 from services.replay import build_replay, restore_replay
 from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInvariantError
+from utils.pp_helpers import canonical_json_bytes
 
 Policy = Callable[[Observation], tuple[Action, ...]]
 POLICY_VERSION = "reference-1"
@@ -213,7 +215,8 @@ class Run:
 def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
              policy_version: str, profile: bool = False) -> Run:
     """Run a finite real mission; reject invalid policy output without fallback."""
-    if not policy_id or not policy_version or not callable(policy):
+    if (type(policy_id) is not str or not policy_id or type(policy_version) is not str
+            or not policy_version or not callable(policy)):
         raise ValueError("An explicit policy identity, version and callable are required.")
     timing: Counter[str] = Counter()
 
@@ -285,13 +288,24 @@ def profile_storage(scenario: Scenario, policy: Policy, *, config_path: Path | N
             while receipt.phase != "terminal":
                 view = measured("view", app.view, mid)
                 actions = measured("policy", policy, view.observation)
+                batch = validate_batch(view.observation, actions)
+                if not restarted:
+                    projected = measured("forecast", app.project, mid, view.revision,
+                                         view.observation_token, to_primitive(batch.actions),
+                                         horizon=LOOKAHEAD_HORIZON,
+                                         max_hypotheses=LOOKAHEAD_HYPOTHESES,
+                                         node_budget=LOOKAHEAD_NODES)
+                    if projected["revision"] != view.revision or projected["observation_token"] != view.observation_token:
+                        raise StateInvariantError("Storage benchmark forecast lost its observation binding.")
                 locked = measured("commit", app.mutate, mid, new_id(), "commit", view.revision,
-                                  token=view.observation_token, actions=to_primitive(actions))
+                                  token=view.observation_token, actions=to_primitive(batch.actions))
                 if not restarted:
                     measured("close", app.close)
                     app = measured("restart", ParallaxApplication, data_dir=root, config_path=config_path)
                     resumed = measured("view", app.view, mid)
-                    if not resumed.committed or resumed.revision != locked.revision:
+                    if (not resumed.committed or resumed.revision != locked.revision
+                            or resumed.committed_actions != batch.actions
+                            or resumed.observation != view.observation):
                         raise StateInvariantError("Benchmark lost a committed batch during restart.")
                     restarted = True
                 receipt = measured("resolve", app.mutate, mid, new_id(), "resolve", locked.revision)
@@ -300,10 +314,59 @@ def profile_storage(scenario: Scenario, policy: Policy, *, config_path: Path | N
             raw = measured("export", app.export_replay, mid)
             if raw != expected.replay:
                 raise StateInvariantError("Persistent and headless mission replays differ.")
-            measured("audit", app.check_storage)
+            audit = measured("audit", app.check_storage)
+            if audit != {"missions": 1, "receipts": 3 * expected.result.completed_rounds}:
+                raise StateInvariantError("Unexpected persistent evaluation command inventory.")
         finally:
             measured("close", app.close)
     return dict(sorted(timing.items()))
+
+
+def profile_primitives(scenario: Scenario, *, repeat: int, memory: bool = False) -> dict:
+    """Independent initial-snapshot microbenchmarks, with memory measured separately."""
+    import tracemalloc
+
+    state = new_game(scenario)
+    obs = observe(state)
+    cases = (
+        ("observation", lambda: observe(state)),
+        ("serialization", lambda: canonical_json_bytes(to_primitive(obs))),
+        ("legal_intents", lambda: legal_intents(obs)),
+        ("forecast", lambda: forecast(obs, horizon=LOOKAHEAD_HORIZON,
+                                     max_hypotheses=LOOKAHEAD_HYPOTHESES,
+                                     node_budget=LOOKAHEAD_NODES)),
+    )
+    result = {}
+    for name, operation in cases:
+        # Warm up once, then measure independent calls. Do not mix allocation
+        # tracing overhead with wall-clock timings.
+        reference = operation()
+        durations = []
+        for _ in range(repeat):
+            start = perf_counter_ns()
+            value = operation()
+            durations.append(perf_counter_ns() - start)
+            if value != reference:
+                raise StateInvariantError("Primitive benchmark output diverged.")
+        entry = {"samples_ns": durations, "median_ns": median(durations)}
+        if name == "forecast":
+            entry["search_nodes"] = reference.search_nodes
+            entry["hypothesis_count"] = reference.hypothesis_count
+            entry["exhaustive_current_snapshot"] = reference.exhaustive_current_snapshot
+        if memory:
+            if tracemalloc.is_tracing():
+                raise RuntimeError("Memory benchmark requires exclusive tracemalloc ownership.")
+            tracemalloc.start()
+            try:
+                value = operation()
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            if value != reference:
+                raise StateInvariantError("Memory benchmark output diverged.")
+            entry["peak_traced_python_bytes"] = peak
+        result[name] = entry
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -314,10 +377,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--profile", action="store_true", help="Collect wall-clock stage durations")
     parser.add_argument("--storage", action="store_true", help="Also profile real SQLite application/restart")
+    parser.add_argument("--memory", action="store_true", help="Trace Python allocations in separate primitive measurements (requires --profile)")
     parser.add_argument("--output", type=Path, help="New directory for private replays and report")
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 20:
         parser.error("--repeat must be 1–20")
+    if args.memory and not args.profile:
+        parser.error("--memory requires --profile")
     if args.output is not None and args.output.exists():
         parser.error("--output must not already exist")
     scenario = load_scenario(args.scenario, args.config)
@@ -348,6 +414,16 @@ def main(argv: list[str] | None = None) -> int:
               "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
               "runs": entries}
+    if args.profile or args.storage:
+        report["measurement_environment"] = {
+            "python": platform.python_version(), "system": platform.system(),
+            "machine": platform.machine(), "relay_count": len(scenario.relays),
+            "trunk_count": len(scenario.trunks), "rounds": scenario.rounds,
+        }
+    if args.profile:
+        report["initial_snapshot_benchmarks"] = profile_primitives(
+            scenario, repeat=args.repeat, memory=args.memory
+        )
     output = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
     if args.output is not None:
         # Private terminal replays contain hidden scenario data. The caller
