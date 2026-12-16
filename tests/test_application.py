@@ -300,6 +300,34 @@ class HTTPTests(ApplicationFixture):
         self.assertEqual(self.request("GET", "/configs/parallax_config.yaml")[0], 404)
         self.assertEqual(self.request("GET", "/api-console.js")[0], 200)
 
+    def test_authoritative_client_assets_and_public_cost_catalogue(self):
+        from core.actions import operations
+        from core.state import to_primitive
+        self.login()
+        status, headers, raw = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Solo Operations", raw)
+        self.assertIn(b'id="network"', raw)
+        self.assertIn(b'id="commit"', raw)
+        self.assertIn(b'id="retry"', raw)
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+        for asset, mime in (("/api-console.js", "text/javascript"), ("/api-console.css", "text/css")):
+            status, headers, raw = self.request("GET", asset)
+            self.assertEqual(status, 200)
+            self.assertTrue(headers["Content-Type"].startswith(mime))
+            self.assertTrue(raw)
+        created = json.loads(self.request("POST", "/api/v1/matches", body={
+            "request_id": new_id(), "scenario_id": "kappa-01"
+        })[2])["data"]
+        mid = created["match_id"]
+        raw = self.request("GET", "/api/v1/matches/" + mid)[2]
+        data = json.loads(raw)["data"]
+        expected = {kind: to_primitive(op.cost)
+                    for kind, op in operations(self.app.view(mid).observation.tuning).items()}
+        self.assertEqual(data["operation_costs"], expected)
+        self.assertNotIn("compromised", data["observation"]["relays"][0])
+        self.assertNotIn("state_digest", data["observation"])
+
     def test_full_api_lifecycle_and_observation_boundary(self):
         self.login()
         body = {"request_id": new_id(), "scenario_id": "kappa-01"}

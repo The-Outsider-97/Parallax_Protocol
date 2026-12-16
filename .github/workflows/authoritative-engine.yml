@@ -50,8 +50,21 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
         run: python -c "import subprocess, sys, tempfile; from pathlib import Path; tmp = tempfile.TemporaryDirectory(); subprocess.run([sys.executable, '-m', 'app', '--check', '--data-dir', str(Path(tmp.name) / 'data')], check=True); tmp.cleanup()"
+      - name: Check graphical client JavaScript syntax
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: node --check app/web/api-console.js
+      - name: Install browser acceptance test dependencies
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: |
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+      - name: Run real Chromium Solo acceptance test
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/.slai-dependency
+        run: python tests/browser_solo.py
       - name: Produce reference-policy and profiling evidence (manual runs only)
         if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         env:
           PYTHONPATH: ${{ github.workspace }}/.slai-dependency
-        run: python -m services.evaluation --stress --repeat 3 --profile --memory --storage
+        run: python -m services.evaluation --qualify --repeat 3 --profile --memory --storage

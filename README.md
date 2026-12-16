@@ -10,9 +10,9 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation and replay-linked profiling are implemented; successful runtime qualification, live controller integration, remote/multi-user transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; successful runtime/browser qualification, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
-**Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). The user guide is reserved at `docs/USER_GUIDE.md` and is not yet populated.
+**Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md).
 
 ## Contents
 
@@ -634,7 +634,7 @@ SvS provides comparative training and self-play data; NvS measures performance a
 
 ## 15. Technical architecture
 
-This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is exposed through the local operator API. The legacy prototype, TypeScript gameplay client and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
+This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is exposed through the local operator API. The local graphical Solo client is connected to it. The legacy prototype, reserved TypeScript gameplay client and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
 
 ```text
 Parallax_Protocol/
@@ -646,8 +646,8 @@ Parallax_Protocol/
 │   ├── runtime.py
 │   ├── server.py
 │   ├── store.py
-│   └── web/                  # Authenticated live status/API landing page
-├── assets/logo.svg
+│   └── web/                  # Authenticated authoritative Solo client
+├── assets/logo.png
 ├── configs/parallax_config.yaml
 ├── controllers/
 │   ├── base.py
@@ -691,7 +691,7 @@ Parallax_Protocol/
 └── README.md
 ```
 
-The Python entry point for gameplay is `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established.
+The Python entry point for gameplay is `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established. The dependency-free JavaScript served from app/web is the initial graphical Solo implementation; see [the operator guide](docs/USER_GUIDE.md).
 
 ### 15.1 Shared SLAI infrastructure
 
@@ -704,7 +704,7 @@ The reference implementation for these utilities is the maintained SLAI branch *
 | `utils/config_loader.py` | Default YAML path and agent-compatible facade | `src.utils.configuration.ConfigBinding`, `bind_config`, `logs.logger.get_logger` |
 | `utils/model_loader.py` | Versioned local manifest, exact artifact selection, size/digest checks, immutable verified bytes | Parallax helper and error modules; standard library |
 
-Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. The local API backend is implemented; no live SLAI controller is claimed.
+Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. The local API backend and Solo client are implemented; no live SLAI controller is claimed.
 
 ### 15.2 Configuration contract
 
@@ -806,7 +806,7 @@ The preceding prototype assessment reported collapse for all four supplied polic
 
 Before release, demonstrate at least one reproducible legal winning trajectory for each intended playable standard scenario. Then establish credible observation-only strategies capable of winning; a hidden-state oracle trajectory alone is not adequate evidence of fair difficulty. Evaluate multiple policy archetypes, scenario families and held-out conditions. Run human playtests to measure comprehension, perceived fairness and recovery opportunities. Publish the exact rules version, scenario, policy versions and benchmark configuration alongside results.
 
-The authoritative offline harness is now implemented in `services/evaluation.py`. Run `python -m services.evaluation --stress --repeat 2` against the real SLAI foundation to evaluate seven reference policies and three targeted stress policies. Reports include actual terminal outcomes and replay SHA-256 identities, not precomputed claims. See [evaluation and profiling guide](docs/EVALUATION.md) for private replay export, measurement methodology and limitations.
+The authoritative offline harness is now implemented in `services/evaluation.py`. `python -m services.evaluation --qualify --repeat 2` checks the complete repeated reference/stress portfolio, at least one non-idle reference victory, and no idle or single-mechanic stress victory. Failure exits 2 and reports evidence without altering tuning. These conservative criteria are provisional, not proof of overall balance. Run `python -m services.evaluation --stress --repeat 2` against the real SLAI foundation to evaluate seven reference policies and three targeted stress policies. Reports include actual terminal outcomes and replay SHA-256 identities, not precomputed claims. See [evaluation and profiling guide](docs/EVALUATION.md) for private replay export, measurement methodology and limitations.
 
 ### 17.3 Performance gates
 
@@ -823,14 +823,15 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `services/forecast.py` | Bounded deterministic hypotheses from current observations and public meters, projected through the same transition kernel as real rounds. Selected-hypothesis ranges, not exhaustive historical inference or probability estimates. |
 | `services/replay.py` | Private replay/checkpoint restoration by re-executing every accepted batch and verifying digests; terminal historical debrief reconstruction. |
 | `services/match.py` | Guarded single-mission lifecycle and private persistent session snapshot, including pending commitments. |
-| `app/`, `api/` | Local single-operator API using shared SLAI HTTP and SQLite tools; transactional mission persistence, immutable command receipts, restart recovery, bounded forecasts and terminal-only debrief/replay. No remote or multi-user transport. |
+| `app/`, `api/` | Local single-operator API using shared SLAI HTTP and SQLite tools; transactional mission persistence, immutable command receipts, restart recovery, bounded forecasts and terminal-only debrief/replay. |
+| `app/web/` | Authoritative dependency-free graphical Solo client: topology, telemetry, drafts, commitment, forecast, round review, recovery, terminal debrief and replay. Browser acceptance and human playtesting remain release gates. |
 | `services/evaluation.py` | Offline observation-only reference/stress policies, deterministic mission evaluation, replay-linked metrics, headless and persistent application profiling. Runtime and numerical balance certification remain outstanding. |
 | `controllers/` | Reserved live controller interfaces; NPC/SLAI orchestration remains unimplemented. |
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
 | `models/manifest.json`, `data/tactics.json` | Reserved data files; no trained policy or tactics inventory claimed. |
-| `docs/` | Research register and 18 existing academic PDFs; user guide reserved. |
+| `docs/` | Research register, 18 existing academic PDFs, Solo operator guide and evaluation guide. |
 | PvN, PvS, NvS, SvS, PvP | Target competitive modes, not currently playable integrations. |
 
 The initial Python core implements the target operation semantics rather than reproducing the browser's defects. Its candidate profile uses pressure gain 3 and damage divisor 15, informed by the earlier limited prototype sweep but not validated for the new engine. It also introduces explicit deterministic faction support: favored negotiations gain 35% of remaining trust and other negotiations 15%, before clipping and action/drift effects. Helios evaluates public estimated stability, Verdant service, and Meridian fresh discrepancy and audits. The resulting trust changes are intentional public measurements, not hidden-state oracle queries.
@@ -914,7 +915,7 @@ python -m app --check
 python -m app --port 0
 ```
 
-The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its landing page reports actual API health, scenarios and saved mission metadata; it is not the final gameplay frontend.
+The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its authenticated landing page is the initial authoritative Solo graphical client. It supports saved missions, topology, draft operations, forecasting, commitment, resolution, recovery and terminal debrief; browser acceptance and human playtesting remain outstanding.
 
 See [docs/API.md](docs/API.md) for all endpoints, commands, idempotency, privacy, restart recovery and security boundaries. The legacy prototype is not served by the authoritative application. No raw private replay or debrief can be downloaded during an active mission.
 

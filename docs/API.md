@@ -15,7 +15,7 @@ The launcher also accepts `--config PATH`, `--data-dir PATH` and `--max-matches 
 
 Data lives in SLAI's standard per-application directory, or the explicitly selected private directory, in `missions.sqlite3`. On Unix the directory must be owned by the current user and inaccessible to group/other users (0700 is recommended). On Windows the operator must ensure the directory's ACL is private. The application uses shared SLAI Database migrations, WAL and FULL synchronous commits. The data directory is not served as web content. The explicit check initializes/migrates storage if necessary and checks SQLite integrity, every stored checkpoint and all retained command receipts. It is not a game-balance benchmark or a network security certification.
 
-Open the printed token-bearing URL locally. The shared server exchanges the token for its HttpOnly, SameSite=Strict cookie and redirects to a clean URL. Treat the printed URL, local data directory, database, backups and console as private. The status landing page reads actual health and saved mission metadata. It has no fake gameplay or remote networking.
+Open the printed token-bearing URL locally. The shared server exchanges the token for its HttpOnly, SameSite=Strict cookie and redirects to a clean URL. Treat the printed URL, local data directory, database, backups and console as private. The authenticated Solo client reads actual health, scenarios, saved mission metadata and public mission observations. It uses this API for all gameplay mutations and forecasting; it has no duplicated simulation or remote networking. See [the operator guide](USER_GUIDE.md).
 
 ## Contracts
 
@@ -29,7 +29,7 @@ Normal JSON response: `{"ok":true,"data":...}`. Errors use the shared `{"ok":fal
 | GET | /scenarios | Public IDs, titles, rounds and graph sizes only |
 | GET | /matches | offset (default 0), limit (default 25, max 100); public summaries |
 | POST | /matches | request_id, scenario_id; 201 mutation receipt |
-| GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token, legal actions and owner's committed_actions |
+| GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token, legal actions, owner's committed_actions and operation_costs |
 | POST | /matches/{match_id}/commit | request_id, revision, observation_token, actions; immutable commitment |
 | POST | /matches/{match_id}/resolve | request_id, revision; apply the locked batch once |
 | POST | /matches/{match_id}/advance | request_id, revision; prepare next planning round |
@@ -58,6 +58,8 @@ Every successful mutation returns a small stable receipt:
 ```
 
 IDs are illustrative, not actual saved missions. Generate a fresh request_id per distinct operation. Retry an uncertain operation using the **same request_id and exact payload**, including the original revision/token. JSON object key order is irrelevant; array order is significant for request identity even though authoritative action resolution canonicalizes order. A successful retry returns its original receipt, not a new mutation or necessarily the latest view. A key reused for a different command returns 409. Failed validation or a rolled-back transaction writes no successful receipt.
+
+The GET mission response also includes an additive public operation_costs mapping from operation kind to energy/bandwidth/credits, obtained from the authoritative catalogue for the frozen scenario. It does not disclose private state or validate a combined draft.
 
 Always GET the current mission after a receipt to obtain a new planning token and revision. Create starts at revision 0; commit, resolve and advance each increment revision. A review is not the next planning round. An empty actions array is a committed pass. The authenticated owner's `committed_actions` field is `null` when unlocked, `[]` for a committed pass, or the canonical locked action array for a nonempty commitment. It survives restart and is absent from the controller-facing Observation; future competitive endpoints must not expose it to other participants. Resolve requires a prior lock; advance requires a nonterminal review. Do not retry by creating a new request ID unless you intend a new command.
 

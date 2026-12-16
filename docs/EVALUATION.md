@@ -14,6 +14,7 @@ the test suite:
 ```sh
 python -m services.evaluation --help
 python -m services.evaluation --stress --repeat 2
+python -m services.evaluation --qualify --repeat 2
 python -m services.evaluation --policy lookahead --repeat 3 --profile
 python -m services.evaluation --stress --repeat 3 --profile --memory --storage --output evaluation-run
 python -m unittest discover -s tests -p 'test_*.py' -v
@@ -126,6 +127,20 @@ with measurements. Run on representative hardware, several graph sizes and
 different scenario conditions. Do not combine machine-specific durations with
 deterministic policy results. No latency or memory acceptance threshold is
 imposed until an actual baseline has been collected.
+
+## Explicit scenario qualification
+
+Use `--qualify` to require all ten policies, at least two identical runs per
+policy (including exact replay bytes), a victory by at least one non-idle
+reference policy, and no idle or single-mechanic stress victory. The CLI
+automatically includes stress policies, refuses partial portfolios and
+reports each check plus a pass/fail status. Gate failure exits 2 after
+writing/printing the evidence; execution or integrity failures remain errors.
+A stress victory requires investigation, not automatic proof of an exploit.
+These are provisional conservative acceptance criteria chosen for the current
+standard scenario, not a universal definition of balanced gameplay. Apply
+with the selected configuration frozen; adjust tuning only after reviewing
+actual traces. The manual CI profiling invocation now uses this gate.
 
 ## Release interpretation
 

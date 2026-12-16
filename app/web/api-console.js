@@ -1,66 +1,332 @@
 "use strict";
 
-const byId = (id) => document.getElementById(id);
-let loading = false;
+const $ = id => document.getElementById(id);
+const API = "/api/v1";
+const PENDING = "parallax.pending.v1";
+const DRAFT = "parallax.draft.v1";
+const ACTIVE = "parallax.active.v1";
+const PAGE = 25;
+const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+const key = a => JSON.stringify([a.kind, a.target ?? null, a.destination ?? null]);
+const label = a => a.kind.replaceAll("_", " ") + (a.target ? " · " + a.target : "") + (a.destination ? " → " + a.destination : "");
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+const clear = (id, text) => $(id).replaceChildren(el("p", text));
+let view = null, draft = [], pending = null, busy = false, offset = 0, total = 0, selected = null, nextFrame = 1;
+let storageReady = true;
 
-async function get(path) {
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-  const result = await response.json();
-  if (!response.ok || result.ok !== true) {
-    throw new Error(result.error?.message || "The API request failed.");
-  }
-  return result.data;
+function saved(name) { return JSON.parse(sessionStorage.getItem(name) || "null"); }
+function save(name, value) {
+  if (value === null) sessionStorage.removeItem(name);
+  else sessionStorage.setItem(name, JSON.stringify(value));
+}
+function error(message) { $("error").hidden = !message; $("error").textContent = message || ""; }
+function missionPath(id) { return "/matches/" + encodeURIComponent(id); }
+const isId = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+function pendingRecord(value) {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || !value.body || !isId(value.body.request_id)) throw new Error("Invalid retry record.");
+  const match = /^\/matches\/([0-9a-f]{32})(?:\/(commit|resolve|advance))?$/.exec(value.path);
+  const fields = Object.keys(value.body).sort().join(",");
+  if (value.path === "/matches" && value.method === "POST" && fields === "request_id,scenario_id" &&
+      typeof value.body.scenario_id === "string") return value;
+  if (!match || !Number.isInteger(value.body.revision) || value.body.revision < 0) throw new Error("Invalid retry record.");
+  if (!match[2] && value.method === "DELETE" && fields === "confirm,request_id,revision" && value.body.confirm === true) return value;
+  if (value.method !== "POST") throw new Error("Invalid retry record.");
+  if (match[2] === "commit" && fields === "actions,observation_token,request_id,revision" &&
+      Array.isArray(value.body.actions) && typeof value.body.observation_token === "string" &&
+      /^[0-9a-f]{64}$/.test(value.body.observation_token)) return value;
+  if (["resolve","advance"].includes(match[2]) && fields === "request_id,revision") return value;
+  throw new Error("Invalid retry record.");
 }
 
-function populate(id, items, render) {
-  const list = byId(id);
-  list.replaceChildren();
-  if (items.length === 0) {
-    const item = document.createElement("li");
-    item.textContent = "None";
-    list.append(item);
-    return;
-  }
-  for (const value of items) {
-    const item = document.createElement("li");
-    render(item, value);
-    list.append(item);
-  }
+class APIError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
 }
+async function request(path, method = "GET", body) {
+  const options = { method, credentials: "same-origin", cache: "no-store", redirect: "error" };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json", "X-SLAI-parallax": "1" };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(API + path, options);
+  const data = await response.json();
+  if (!response.ok || data.ok !== true) throw new APIError(data.error?.message || "API request failed.", response.status);
+  return data.data;
+}
+function buttons() {
+  const o = view?.observation;
+  const planning = o?.phase === "planning" && !view.committed;
+  const locked = Boolean(pending) || busy || !storageReady;
+  $("refresh").disabled = busy;
+  $("retry").disabled = busy || !storageReady || !pending;
+  $("recovery").hidden = !pending;
+  $("pending-info").textContent = pending ? pending.method + " " + pending.path + " · request " + pending.body.request_id : "";
+  $("create").disabled = locked || !$("scenario").value;
+  $("prev").disabled = locked || offset === 0;
+  $("next").disabled = locked || offset + PAGE >= total;
+  $("home-button").disabled = locked;
+  $("sync").disabled = locked || !view;
+  $("operation").disabled = locked || !planning;
+  $("add").disabled = locked || !planning || draft.length >= o.slots || !$("operation").value;
+  $("clear").disabled = locked || !planning || !draft.length;
+  $("forecast").disabled = locked || !planning;
+  $("commit").disabled = locked || !planning;
+  $("resolve").disabled = locked || !view?.committed;
+  $("advance").disabled = locked || o?.phase !== "review";
+  $("delete").disabled = locked || !view || view.committed;
+  $("more").disabled = locked || nextFrame === null;
+  for (const b of document.querySelectorAll("[data-draft-remove], [data-open]")) b.disabled = locked;
+}
+async function run(fn) {
+  if (busy) return;
+  busy = true; error(""); buttons();
+  try { await fn(); }
+  catch (e) { error(e.message || "Unexpected request failure."); }
+  finally { busy = false; buttons(); }
+}
+function persistDraft() {
+  if (view && !view.committed && view.observation.phase === "planning") {
+    save(DRAFT, { id: view.match_id, revision: view.revision, token: view.observation_token, actions: draft });
+  } else save(DRAFT, null);
+}
+function invalidateProjection() { clear("projection", "No current projection. Forecast the current draft."); }
 
+async function listMatches() {
+  const data = await request("/matches?offset=" + offset + "&limit=" + PAGE);
+  total = data.total;
+  if (offset >= total && offset > 0) { offset = Math.max(0, Math.floor((total - 1) / PAGE) * PAGE); return listMatches(); }
+  $("matches").replaceChildren();
+  for (const m of data.items) {
+    const row = el("div", undefined, "saved");
+    row.append(el("span", m.scenario_id + " · round " + m.round + " · " + m.phase + " · " + m.outcome + (m.committed ? " · locked" : "")));
+    const b = el("button", "Open mission"); b.type = "button"; b.dataset.open = m.match_id;
+    b.addEventListener("click", () => run(() => openMission(m.match_id)));
+    row.append(b); $("matches").append(row);
+  }
+  if (!data.items.length) clear("matches", "No saved missions.");
+  $("count").textContent = (total ? offset + 1 : 0) + "–" + Math.min(offset + PAGE, total) + " of " + total;
+}
 async function refresh() {
-  if (loading) return;
-  loading = true;
-  byId("refresh").disabled = true;
-  byId("status").textContent = "Requesting service status…";
-  try {
-    const [health, scenarios, matches] = await Promise.all([
-      get("/api/v1/health"), get("/api/v1/scenarios"), get("/api/v1/matches")
-    ]);
-    byId("health").textContent = JSON.stringify(health, null, 2);
-    populate("scenarios", scenarios, (item, scenario) => {
-      item.textContent = scenario.title + " (" + scenario.id + ") — " +
-        scenario.rounds + " rounds, " + scenario.relay_count + " relays";
-    });
-    populate("matches", matches.items, (item, mission) => {
-      const link = document.createElement("a");
-      link.href = "/api/v1/matches/" + encodeURIComponent(mission.match_id);
-      link.textContent = mission.scenario_id + " — round " + mission.round +
-        " — " + mission.phase + (mission.committed ? " (committed)" : "");
-      item.append(link);
-    });
-    byId("count").textContent = "Showing " + matches.items.length + " of " + matches.total;
-    byId("status").textContent = "Local API responded successfully.";
-  } catch (error) {
-    byId("status").textContent = "Could not read the API: " + error.message;
-    byId("health").textContent = "";
-    byId("scenarios").replaceChildren();
-    byId("matches").replaceChildren();
-    byId("count").textContent = "";
-  } finally {
-    loading = false;
-    byId("refresh").disabled = false;
+  const [health, scenarios] = await Promise.all([request("/health"), request("/scenarios")]);
+  $("status").textContent = "Connected · " + health.rules_version + " · API " + health.api_version;
+  const previous = $("scenario").value;
+  $("scenario").replaceChildren();
+  for (const s of scenarios) {
+    const item = el("option", s.title + " · " + s.rounds + " rounds · " + s.relay_count + " relays");
+    item.value = s.id; $("scenario").append(item);
   }
+  if (scenarios.some(s => s.id === previous)) $("scenario").value = previous;
+  await listMatches();
 }
-byId("refresh").addEventListener("click", refresh);
-refresh();
+function table(id, headers, rows) {
+  const t = $(id);
+  for (const old of t.querySelectorAll("thead,tbody")) old.remove();
+  const head = el("thead"), hr = el("tr");
+  for (const h of headers) { const cell = el("th", h); cell.scope = "col"; hr.append(cell); }
+  head.append(hr); t.append(head);
+  const body = el("tbody");
+  for (const row of rows) {
+    const tr = el("tr");
+    for (const value of row) tr.append(el("td", String(value ?? "—")));
+    body.append(tr);
+  }
+  t.append(body);
+}
+function metric(container, name, value) {
+  const box = el("div", undefined, "metric"); box.append(el("span", name), el("strong", String(value))); container.append(box);
+}
+function inspect(id) {
+  selected = id;
+  const r = view.observation.relays.find(item => item.id === id);
+  if (!r) return;
+  clear("relay-detail", r.id + " · " + r.status + " · " + (r.verified ? "verified" : "unverified") +
+    " · reported strain " + r.strain + " · load " + r.load + "/" + r.capacity + " · integrity " + r.integrity +
+    " · recovery " + (r.repair_due ?? "none") + " · audit through " + (r.audit_until ?? "—") +
+    " · quarantine through " + (r.quarantine_until ?? "—"));
+}
+function svg(tag, attrs, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k,v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function graph(o) {
+  const root = $("network"); root.replaceChildren();
+  const n = o.relays.length, radius = Math.max(155, n * 13);
+  const width = Math.max(640, 2 * radius + 100), height = Math.max(440, 2 * radius + 100);
+  root.setAttribute("viewBox", "0 0 " + width + " " + height);
+  root.setAttribute("width", width); root.setAttribute("height", height);
+  const nodes = new Map(o.relays.map((r,i) => [r.id, [width/2 + radius*Math.cos(2*Math.PI*i/n-Math.PI/2), height/2 + radius*Math.sin(2*Math.PI*i/n-Math.PI/2)]]));
+  for (const e of o.trunks) {
+    const [x1,y1] = nodes.get(e.a), [x2,y2] = nodes.get(e.b);
+    const line = svg("line", {x1,y1,x2,y2, class: e.integrity === 0 ? "trunk broken" : "trunk", "stroke-width": 1 + e.integrity/25});
+    line.append(svg("title", {}, e.a + "–" + e.b + ": integrity " + e.integrity)); root.append(line);
+  }
+  for (const r of o.relays) {
+    const [x,y] = nodes.get(r.id);
+    const g = svg("g", {transform:"translate("+x+" "+y+")", tabindex:0, role:"button", class:"relay "+r.status,
+      "aria-label":r.id+" "+r.status+" reported strain "+r.strain+" load "+r.load});
+    g.append(svg("circle",{r:24}),svg("text",{y:-3},r.id),svg("text",{y:12},r.verified ? "V "+r.strain : "? "+r.strain));
+    g.addEventListener("click", () => inspect(r.id));
+    g.addEventListener("keydown", e => { if(e.key==="Enter" || e.key===" "){e.preventDefault();inspect(r.id);} });
+    root.append(g);
+  }
+  inspect(nodes.has(selected) ? selected : o.relays[0].id);
+}
+function renderDraft() {
+  const list = $("draft"); list.replaceChildren();
+  const actions = view.committed ? view.committed_actions : draft;
+  for (const [i,a] of (actions || []).entries()) {
+    const item = el("li",label(a));
+    if (!view.committed && view.observation.phase === "planning") {
+      const b = el("button","Remove"); b.type="button"; b.dataset.draftRemove="1";
+      b.addEventListener("click", () => { draft.splice(i,1); persistDraft(); invalidateProjection(); renderDraft(); buttons(); });
+      item.append(" ",b);
+    }
+    list.append(item);
+  }
+  if (!list.children.length) list.append(el("li",view.committed ? "Committed pass" : "Empty batch"));
+  const cost = {energy:0,bandwidth:0,credits:0};
+  for (const a of actions || []) for (const name of Object.keys(cost)) cost[name] += view.operation_costs[a.kind][name];
+  const remaining = view.observation.resources;
+  const affordable = Object.keys(cost).every(name => cost[name] <= remaining[name]);
+  $("budget").textContent = (actions || []).length + " / " + view.observation.slots + " action slots · cost E/B/C " +
+    Object.values(cost).join(" / ") + (view.committed ? " · locked" : affordable ? " · within visible resources" : " · exceeds visible resources");
+  // The host still validates simultaneous conflicts and all combined legality.
+}
+function render() {
+  const o = view.observation;
+  $("home").hidden = true; $("mission").hidden = false;
+  $("mission-title").textContent = o.title;
+  $("phase").textContent = "Round " + o.round + "/" + o.rounds + " · " + o.phase + (view.committed ? " · batch locked" : "");
+  const metrics = $("metrics"); metrics.replaceChildren();
+  for (const [name,val] of [["Round",o.round+"/"+o.rounds],["Public stability estimate",o.estimated_stability+"%"],["Delivered / demand",o.delivered+"/"+o.demand],["Assigned",o.assigned_meter],["Unserved",o.unserved],["Shed",o.shed],["Discrepancy",o.discrepancy],["Energy",o.resources.energy],["Bandwidth",o.resources.bandwidth],["Credits",o.resources.credits],["Slots",o.slots]]) metric(metrics,name,val);
+  graph(o);
+  table("relays",["Relay","Status","Reported strain","Load / capacity","Integrity","Verified"],o.relays.map(r=>[r.id,r.status,r.strain,r.load+"/"+r.capacity,r.integrity,r.verified?"Yes":"No"]));
+  table("trunks",["From","To","Integrity"],o.trunks.map(t=>[t.a,t.b,t.integrity]));
+  $("events").replaceChildren(...o.events.map(e=>el("li","Round "+e.round+" · "+e.text)));
+  if (!o.events.length) $("events").append(el("li","No disclosed events."));
+  $("factions").replaceChildren(...o.factions.map(f=>el("p",f.id+" · trust "+f.trust+"% · leverage threshold "+f.leverage_threshold+"%")));
+  $("operation").replaceChildren();
+  for (const [i,a] of view.legal_actions.entries()) {
+    const c=view.operation_costs[a.kind];
+    const option=el("option",label(a)+" · E/B/C "+[c.energy,c.bandwidth,c.credits].join("/"));
+    option.value=String(i);$("operation").append(option);
+  }
+  renderDraft(); invalidateProjection();
+  const h = o.history.at(-1);
+  $("review").replaceChildren();
+  if(h) {
+    $("review").append(el("p","Round "+h.round+" · delivered "+h.delivered+"/"+h.demand+" · offline "+h.offline+" · discrepancy "+h.discrepancy),
+      el("p","Spent E/B/C: "+[h.cost.energy,h.cost.bandwidth,h.cost.credits].join(" / ")+" · income "+[h.income.energy,h.income.bandwidth,h.income.credits].join(" / ")));
+    const list=el("ul"); for(const a of h.actions) list.append(el("li",label(a.action)+" · "+a.status+(a.amount!==null?" · "+a.amount:"")));
+    if(!h.actions.length) list.append(el("li","Pass"));
+    $("review").append(list);
+  } else clear("review","No completed rounds.");
+  $("terminal").hidden=o.phase!=="terminal";
+  $("frames").replaceChildren(); $("summary").replaceChildren(); nextFrame=1;
+  if(o.phase==="terminal") $("replay").href=API+missionPath(view.match_id)+"/replay";
+  buttons();
+}
+async function openMission(id) {
+  const latest = await request(missionPath(id));
+  view = latest; draft = []; selected = null;
+  const old = saved(DRAFT);
+  if (!latest.committed && latest.observation.phase==="planning" && old?.id===id && old.revision===latest.revision && old.token===latest.observation_token && Array.isArray(old.actions)) {
+    const legal = new Set(latest.legal_actions.map(key));
+    if(old.actions.length<=latest.observation.slots && old.actions.every(a=>legal.has(key(a))) && new Set(old.actions.map(key)).size===old.actions.length) draft=old.actions;
+  }
+  save(ACTIVE,id); persistDraft(); render();
+  if(latest.observation.phase==="terminal") await debrief();
+}
+async function showHome() { view=null; draft=[]; save(ACTIVE,null); $("mission").hidden=true; $("home").hidden=false; await listMatches(); }
+async function debrief() {
+  if(nextFrame===null || view?.observation.phase!=="terminal") return;
+  const data=await request(missionPath(view.match_id)+"/debrief?start_round="+nextFrame+"&limit=5");
+  $("summary").replaceChildren(el("p",data.summary.outcome+" · "+data.summary.completed_rounds+" completed rounds · true stability "+data.summary.stability+"%"),el("p","Objectives: "+data.summary.objectives.join(" · ")+" · cumulative service "+data.summary.cumulative_service));
+  for(const frame of data.frames) {
+    const d=el("details");d.append(el("summary","Round "+frame.round+" · actual stability "+frame.true_stability+"%"));
+    const ul=el("ul");for(const r of frame.true_resolved_relays) ul.append(el("li",r.id+" · true strain "+r.strain+" · load "+r.load+" · integrity "+r.integrity+" · "+(r.compromised?"compromised":"not compromised")));
+    d.append(ul);$("frames").append(d);
+  }
+  nextFrame=data.next_round;buttons();
+}
+async function sendPending() {
+  if(!pending) return;
+  const cmd=pending;
+  let receipt;
+  try { receipt=await request(cmd.path,cmd.method,cmd.body); }
+  catch(e) {
+    // Definitive application validation rejection; network, auth and server
+    // failures remain uncertain and retain the original command.
+    if(e instanceof APIError && [400,403,404,409,413,422].includes(e.status)) {
+      save(PENDING,null); pending=null;
+      if(view) {try {await openMission(view.match_id);} catch(_) {/* original error remains visible */}}
+    }
+    throw e;
+  }
+  const target = cmd.path.split("/")[2];
+  const operation = cmd.path === "/matches" ? "create" : cmd.method === "DELETE" ? "delete" : cmd.path.split("/")[3];
+  if (!receipt || receipt.request_id !== cmd.body.request_id || receipt.operation !== operation ||
+      !isId(receipt.match_id) || (target && receipt.match_id !== target) ||
+      receipt.deleted !== (operation === "delete")) {
+    throw new Error("Mutation receipt does not match the saved command. Retry remains pending.");
+  }
+  // Never leave an old revision actionable after a confirmed mutation,
+  // even if storage or the subsequent GET fails.
+  view=null;draft=[];$("mission").hidden=true;$("home").hidden=false;
+  // Record receipt recovery before deleting the retry record.
+  save(ACTIVE,receipt.deleted?null:receipt.match_id);
+  save(DRAFT,null);
+  save(PENDING,null);pending=null;
+  if(receipt.deleted) await showHome();
+  else await openMission(receipt.match_id);
+}
+async function mutate(path,method,payload) {
+  if(pending || !storageReady) throw new Error("Resolve the pending command before another mutation.");
+  const cmd={path,method,body:{request_id:uuid(),...payload}};
+  save(PENDING,cmd);pending=cmd;buttons();await sendPending();
+}
+function current(operation) { return missionPath(view.match_id)+"/"+operation; }
+function planning() { return view && !view.committed && view.observation.phase==="planning"; }
+
+$("refresh").addEventListener("click",()=>run(async()=>{
+  await refresh();
+  if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
+}));
+$("retry").addEventListener("click",()=>run(sendPending));
+$("create-form").addEventListener("submit",e=>{e.preventDefault();run(()=>mutate("/matches","POST",{scenario_id:$("scenario").value}));});
+$("prev").addEventListener("click",()=>run(async()=>{offset=Math.max(0,offset-PAGE);await listMatches();}));
+$("next").addEventListener("click",()=>run(async()=>{offset+=PAGE;await listMatches();}));
+$("home-button").addEventListener("click",()=>run(showHome));
+$("sync").addEventListener("click",()=>run(()=>openMission(view.match_id)));
+$("add").addEventListener("click",()=>run(async()=>{
+  if(!planning())return;
+  const a=view.legal_actions[Number($("operation").value)];
+  if(!a || draft.length>=view.observation.slots || draft.some(x=>key(x)===key(a)))throw new Error("Operation already selected or slot limit reached.");
+  draft.push(a);persistDraft();invalidateProjection();renderDraft();
+}));
+$("clear").addEventListener("click",()=>run(async()=>{draft=[];persistDraft();invalidateProjection();renderDraft();}));
+$("forecast").addEventListener("click",()=>run(async()=>{
+  const result=await request(current("forecast"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft,horizon:5,max_hypotheses:32,node_budget:100000});
+  if(result.revision!==view.revision || result.observation_token!==view.observation_token || result.match_id!==view.match_id)throw new Error("Forecast binding differs from the current observation.");
+  const f=result.forecast, panel=$("projection");panel.replaceChildren(el("p",f.hypothesis_count+" hypotheses · "+f.search_nodes+" nodes · "+(f.exhaustive_current_snapshot?"exhaustive current snapshot":"bounded sample")));
+  for(const p of f.points)panel.append(el("p","R"+p.round+" · stability "+p.stability_range.join("–")+"% · offline "+p.offline_range.join("–")+" · delivered "+p.delivered_range.join("–")+"/"+p.demand+" · "+p.samples+" samples"));
+  const ul=el("ul");for(const a of f.assumptions)ul.append(el("li",a));panel.append(ul);
+}));
+$("commit").addEventListener("click",()=>run(()=>mutate(current("commit"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft})));
+$("resolve").addEventListener("click",()=>run(()=>mutate(current("resolve"),"POST",{revision:view.revision})));
+$("advance").addEventListener("click",()=>run(()=>mutate(current("advance"),"POST",{revision:view.revision})));
+$("more").addEventListener("click",()=>run(debrief));
+$("delete").addEventListener("click",()=>{if(confirm("Permanently delete this mission?"))run(()=>mutate(missionPath(view.match_id),"DELETE",{revision:view.revision,confirm:true}));});
+run(async()=>{
+  try { const probe="parallax.probe";save(probe,1);save(probe,null);pending=pendingRecord(saved(PENDING)); }
+  catch(e) {storageReady=false;throw new Error("Session storage is unavailable or corrupt. Mutations are disabled to protect retry identity.");}
+  await refresh();
+  if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
+});

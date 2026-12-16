@@ -5,6 +5,7 @@ from applications.tools.server import Request, Router, created, file_response, o
 
 from app.runtime import ParallaxApplication
 from core.state import to_primitive
+from core.actions import operations
 from utils.pp_errors import APIRequestError
 from . import contracts as c
 
@@ -39,7 +40,11 @@ def get_match(app: ParallaxApplication, request: Request):
     c.read_query(request, set())
     # Only MissionView/Observation are serialized. Never serialize GameState,
     # SessionCheckpoint, private scenario data or private replay identity.
-    return ok(to_primitive(app.view(c.match_id(request))))
+    view = app.view(c.match_id(request))
+    data = to_primitive(view)
+    data["operation_costs"] = {kind: to_primitive(op.cost)
+                               for kind, op in operations(view.observation.tuning).items()}
+    return ok(data)
 
 
 def commit(app: ParallaxApplication, request: Request):
