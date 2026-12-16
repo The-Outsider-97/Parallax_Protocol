@@ -352,7 +352,7 @@ $("forecast").addEventListener("click",()=>run(async()=>{
   const result=await request(current("forecast"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft,horizon:5,max_hypotheses:32,node_budget:100000});
   if(result.revision!==view.revision || result.observation_token!==view.observation_token || result.match_id!==view.match_id)throw new Error("Forecast binding differs from the current observation.");
   const f=result.forecast, panel=$("projection");panel.replaceChildren(el("p",f.hypothesis_count+" hypotheses · "+f.search_nodes+" nodes · "+(f.exhaustive_current_snapshot?"exhaustive current snapshot":"bounded sample")));
-  for(const p of f.points)panel.append(el("p","R"+p.round+" · stability "+p.stability_range.join("–")+"% · offline "+p.offline_range.join("–")+" · delivered "+p.delivered_range.join("–")+"/"+p.demand+" · "+p.samples+" samples"));
+  for(const p of f.points)panel.append(el("p","R"+p.round+" · stability "+p.stability_range.join("–")+"% · offline "+p.offline_range.join("–")+" · delivered "+p.delivered_range.join("–")+"/"+p.demand+" · "+p.samples+" samples · "+p.collapse_samples+" collapse / "+p.victory_samples+" victory"));
   const ul=el("ul");for(const a of f.assumptions)ul.append(el("li",a));panel.append(ul);
 }));
 $("commit").addEventListener("click",()=>run(()=>mutate(current("commit"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft})));
