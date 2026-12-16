@@ -9,6 +9,7 @@ or
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -18,7 +19,52 @@ from playwright.sync_api import expect, sync_playwright
 
 from app.runtime import ParallaxApplication
 from app.server import ParallaxServer
+from core.scenario import load_scenario
+from services.evaluation import POLICY_VERSION, evaluate, idle, reactive
 from services.replay import restore_replay
+
+
+def qualify_policy_in_browser(page, app, policy_id, policy, expected_outcome):
+    """Drive every mutation through the UI; compare with the real headless run."""
+    scenario = load_scenario("kappa-01")
+    expected = evaluate(scenario, policy, policy_id=policy_id,
+                        policy_version=POLICY_VERSION)
+    assert expected.result.outcome == expected_outcome, expected.result
+    page.locator("#scenario").select_option("kappa-01")
+    page.locator("#create").click()
+    expect(page.locator("#mission")).to_be_visible()
+    expect(page.locator("#commit")).to_be_enabled()
+    match_id = page.evaluate('JSON.parse(sessionStorage.getItem("parallax.active.v1"))')
+    assert isinstance(match_id, str)
+    for _ in range(scenario.rounds):
+        expect(page.locator("#sync")).to_be_enabled()
+        if page.locator("#terminal").is_visible():
+            break
+        # The policy sees exactly the public observation used by the UI.
+        # The application is queried read-only; no direct mutations are made.
+        view = app.view(match_id)
+        assert view.observation.phase == "planning" and not view.committed
+        for action in policy(view.observation):
+            index = view.legal_actions.index(action)
+            page.locator("#operation").select_option(str(index))
+            page.locator("#add").click()
+        expect(page.locator("#commit")).to_be_enabled()
+        page.locator("#commit").click()
+        expect(page.locator("#resolve-next")).to_be_enabled()
+        page.locator("#resolve-next").click()
+    expect(page.locator("#terminal")).to_be_visible()
+    expect(page.locator("#summary")).to_contain_text(expected_outcome)
+    expect(page.locator("#sync")).to_be_enabled()
+    with page.expect_download() as downloaded:
+        page.locator("#replay").click()
+    actual = Path(downloaded.value.path()).read_bytes()
+    restored = restore_replay(actual)
+    assert restored.outcome == expected_outcome
+    assert actual == expected.replay, (
+        f"{policy_id}: graphical and headless replays differ")
+    page.locator("#home-button").click()
+    expect(page.locator("#home")).to_be_visible()
+    expect(page.locator("#create")).to_be_enabled()
 
 
 def main():
@@ -30,7 +76,11 @@ def main():
             thread.start()
             try:
                 with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(headless=True)
+                    # Allow a locally installed compatible Chromium/Chrome without
+                    # changing the default CI browser.
+                    executable = os.environ.get("PARALLAX_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {}
+                    browser = playwright.chromium.launch(headless=True, **options)
                     context = browser.new_context(accept_downloads=True)
                     page = context.new_page()
                     page.set_default_timeout(30000)
@@ -129,6 +179,9 @@ def main():
                     expect(page.locator("#home")).to_be_visible()
                     expect(page.locator("#matches")).to_contain_text("No saved missions")
                     assert app.check_storage()["missions"] == 0
+                    qualify_policy_in_browser(page, app, "reactive", reactive, "victory")
+                    qualify_policy_in_browser(page, app, "idle", idle, "collapse")
+                    assert not errors, errors
                     context.close()
                     browser.close()
             finally:
