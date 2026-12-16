@@ -136,3 +136,15 @@ prove improvement is not a successful learning release.
 
 No stage is complete solely because its files exist. All later stage work is
 gated on the relevant earlier evidence.
+
+### Stage 4 implementation register (candidate)
+
+Parallel Operations modes, independent frozen scenario copies, atomic paired
+rounds, durable receipts and terminal disclosure, private advanced seeds,
+actual controller-call evidence, autonomous headless CLI and the populated
+TypeScript client are implemented on the Step 4 branch. The client compiles
+and its three Node contract test groups passed. The full actual host/browser
+and genuine SLAI gates remain open; see VERIFICATION.md. Learning is not
+declared implemented: no independently qualified trained checkpoint exists.
+Do not confuse local Parallel Operations with remote multiplayer or a security
+sandbox.

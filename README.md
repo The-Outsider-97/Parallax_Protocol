@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an authoritative Python core (`pp-core-2`, schema 2) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. The pp-core-2 candidate separates legacy saves, varies telemetry distortion, rejects late recovery, and adds a controlled advanced scenario and strategic qualification gates. These changes require fresh qualification; Windows human playtesting, headless SLAI runtime qualification, competitive controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/legacy.html`](src/client/legacy.html) and an authoritative Python core (`pp-core-2`, schema 2) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. The pp-core-2 candidate separates legacy saves, varies telemetry distortion, rejects late recovery, and adds a controlled advanced scenario and strategic qualification gates. These changes require fresh qualification; Windows human playtesting, headless SLAI runtime qualification, competitive runtime qualification, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md) · [Verification register](docs/VERIFICATION.md).
 
@@ -634,7 +634,7 @@ SvS provides comparative training and self-play data; NvS measures performance a
 
 ## 15. Technical architecture
 
-This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is exposed through the local operator API. The local graphical Solo client is connected to it. The legacy prototype, reserved TypeScript gameplay client and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
+This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is exposed through the local operator API. The local graphical Solo client is connected to it. The legacy prototype remains separate. The TypeScript Parallel Operations client connects to the authoritative local API; positive SLAI and browser qualification remain pending. Its rules version differs intentionally from the browser prototype.
 
 ```text
 Parallax_Protocol/
@@ -643,6 +643,8 @@ Parallax_Protocol/
 │   └── routes.py
 ├── app/                      # Local launcher, runtime and durable store
 │   ├── __main__.py
+│   ├── competition.py        # Atomic pair storage
+│   ├── competition_cli.py    # Headless NvS/SvS
 │   ├── runtime.py
 │   ├── server.py
 │   ├── store.py
@@ -671,6 +673,8 @@ Parallax_Protocol/
 ├── docs/                      # Research library, research register, user guide
 ├── models/manifest.json
 ├── services/
+│   ├── competition.py
+│   ├── scenario_variants.py
 │   ├── controller_evaluation.py
 │   ├── evaluation.py
 │   ├── forecast.py
@@ -679,7 +683,8 @@ Parallax_Protocol/
 ├── src/client/
 │   ├── api.ts
 │   ├── app.ts
-│   ├── index.html             # Existing playable prototype
+│   ├── index.html             # Authoritative competitive client
+│   ├── legacy.html            # Preserved playable prototype
 │   ├── logic.ts
 │   ├── main.ts
 │   ├── startup.ts
@@ -696,7 +701,7 @@ Parallax_Protocol/
 └── README.md
 ```
 
-The Python entry point for gameplay is `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established. The dependency-free JavaScript served from app/web is the initial graphical Solo implementation; see [the operator guide](docs/USER_GUIDE.md).
+The Python entry point for gameplay is `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript competitive client is buildable with npm and checked-in compiled assets. The dependency-free JavaScript served from app/web is the initial graphical Solo implementation; see [the operator guide](docs/USER_GUIDE.md).
 
 ### 15.1 Shared SLAI infrastructure
 
@@ -823,7 +828,7 @@ Measure headless simulation throughput, observation and forecast costs, controll
 
 | Component | Current repository status |
 | --- | --- |
-| `src/client/index.html` | Legacy playable six-relay prototype with eight original actions. Its known information, conservation, legality and balance defects are not repaired by adding the Python core. |
+| `src/client/legacy.html` | Legacy playable six-relay prototype with eight original actions. Its known information, conservation, legality and balance defects are not repaired by adding the Python core. |
 | `core/` | Versioned immutable Python state, strict scenario schema, resource economy, ten operations and three combinations, integer propagation, hidden telemetry, event timing, faction support, outcomes and ranking. Runtime verification and balance remain release gates. |
 | `services/forecast.py` | Bounded deterministic hypotheses from current observations and public meters, projected through the same transition kernel as real rounds. Selected-hypothesis ranges, not exhaustive historical inference or probability estimates. |
 | `services/replay.py` | Private replay/checkpoint restoration by re-executing every accepted batch and verifying digests; terminal historical debrief reconstruction. |
@@ -866,7 +871,7 @@ cd Parallax_Protocol
 python -m http.server 8000 --bind 127.0.0.1
 ```
 
-Open [http://127.0.0.1:8000/src/client/index.html](http://127.0.0.1:8000/src/client/index.html), or open the HTML file directly in a modern browser. Stop the local static server with Ctrl+C. This does not start a Python gameplay service. The browser prototype has **RUN SELF-CHECK** and **RESTART SCENARIO** controls; the self-check is a balance diagnostic, not proof of correctness.
+Open [http://127.0.0.1:8000/src/client/legacy.html](http://127.0.0.1:8000/src/client/legacy.html), or open the HTML file directly in a modern browser. Stop the local static server with Ctrl+C. This does not start a Python gameplay service. The browser prototype has **RUN SELF-CHECK** and **RESTART SCENARIO** controls; the self-check is a balance diagnostic, not proof of correctness.
 
 ### 19.1 Python engine development
 
@@ -935,3 +940,28 @@ The project is licensed under the [MIT License](LICENSE), copyright (c) 2026 J.E
 ---
 
 **Parallax Protocol — easy to learn, difficult to master, uncertain in observation, deterministic in resolution.**
+
+### Parallel Operations (Step 4 candidate)
+
+The local host serves the TypeScript competitive UI at `/competitive.html`
+(linked from Solo Operations). PvN uses the real investigative NPC; PvS, NvS
+and SvS use genuine Reasoning + Planning workers when explicit reviewed SLAI
+paths are supplied. Start the server with the real foundation on PYTHONPATH:
+
+```sh
+python -m app --slai-checkout /path/to/clean/SLAI --slai-python /path/to/slai/python
+```
+
+For PvN, omit both SLAI flags. For autonomous headless play, use
+`python -m app.competition_cli --mode NvS --data-dir PRIVATE_DIR --slai-checkout PATH --slai-python PATH`.
+The same durable pair store and comparison are used by browser and CLI. Advanced
+matches use a private random seed and a frozen generated scenario, revealed only
+at terminal comparison. The tutorial is fixed practice. New controller decisions
+are made in fresh per-decision workers; restart does not reuse unpersisted agent
+state. This is intentionally local single-operator gameplay, not remote human
+multiplayer, an OS security sandbox, or a verified learning release.
+
+Rebuild the client with `npm install --ignore-scripts` then `npm test` (TypeScript
+5.8.3, Node 22). The checked-in build is served without a Node runtime. See
+[API](docs/API.md), [operator guide](docs/USER_GUIDE.md), and
+[verification register](docs/VERIFICATION.md) for precise contracts and evidence.
