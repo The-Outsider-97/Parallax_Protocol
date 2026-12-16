@@ -71,6 +71,26 @@ def _receipt(request_id: str, operation: str, view: MissionView,
     )
 
 
+def _valid_receipt_lifecycle(result: MutationReceipt) -> bool:
+    """Verify operation-specific revision and phase after structural checks."""
+    op, phase, rev = result.operation, result.phase, result.revision
+    if op == "create":
+        return rev == 0 and phase == "planning" and not result.committed
+    if op == "commit":
+        return rev % 3 == 1 and phase == "planning" and result.committed
+    if op == "resolve":
+        return rev % 3 == 2 and phase in ("review", "terminal") and not result.committed
+    if op == "advance":
+        return rev >= 3 and rev % 3 == 0 and phase == "planning" and not result.committed
+    if op == "delete":
+        # Deletion increments the prior unlocked revision in the receipt.
+        return rev >= 1 and not result.committed and (
+            (phase == "planning" and rev % 3 == 1)
+            or (phase in ("review", "terminal") and rev % 3 == 0)
+        )
+    return False
+
+
 def _snapshot_digest(match_id: str, revision: int, replay: bytes, pending: bytes | None) -> str:
     return canonical_sha256({
         "version": 1, "match_id": match_id, "participant": PARTICIPANT,
@@ -160,7 +180,7 @@ class MissionStore:
                     or (result.phase == "terminal") != (result.outcome != "active")
                     or type(result.committed) is not bool or type(result.deleted) is not bool
                     or result.deleted != (result.operation == "delete")
-                    or (result.committed and result.phase != "planning")):
+                    or not _valid_receipt_lifecycle(result)):
                 raise CheckpointIntegrityError("Stored command receipt is invalid.")
             return result
         except CheckpointIntegrityError:
