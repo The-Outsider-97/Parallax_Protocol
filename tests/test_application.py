@@ -85,6 +85,8 @@ class PersistenceTests(ApplicationFixture):
         self.restart()
         restored = self.app.view(mid)
         self.assertTrue(restored.committed)
+        self.assertEqual(restored.committed_actions, ())
+        self.assertEqual(restored.legal_actions, ())
         self.assertEqual(restored.revision, locked.revision)
         self.assertEqual(self.app.mutate(mid, key, "commit", view.revision,
                          token=view.observation_token, actions=[]), locked)
@@ -99,8 +101,12 @@ class PersistenceTests(ApplicationFixture):
         mid = self.create().match_id
         committed = self.commit(mid, [{"kind": "audit", "target": "C4"},
                                       {"kind": "stabilize", "target": "C4"}])
+        before = self.app.view(mid)
+        self.assertEqual({a.kind for a in before.committed_actions}, {"audit", "stabilize"})
         self.restart()
+        self.assertEqual(self.app.view(mid), before)
         self.app.mutate(mid, new_id(), "resolve", committed.revision)
+        self.assertIsNone(self.app.view(mid).committed_actions)
         result = self.app.view(mid).observation.history[-1]
         self.assertEqual({a.action.kind for a in result.actions}, {"audit", "stabilize"})
         self.assertEqual(result.cost.energy, 12)
@@ -304,6 +310,8 @@ class HTTPTests(ApplicationFixture):
         url = "/api/v1/matches/" + mid
         _, _, raw = self.request("GET", url)
         view = json.loads(raw)["data"]
+        self.assertIsNone(view["committed_actions"])
+        self.assertNotIn("committed_actions", view["observation"])
         self.assertNotIn("compromised", view["observation"]["relays"][0])
         self.assertEqual(view["observation"]["events"], [])
         self.assertNotIn("state_digest", view["observation"])
@@ -320,6 +328,9 @@ class HTTPTests(ApplicationFixture):
         self.assertEqual(status, 200)
         lock = json.loads(raw)["data"]
         self.assertTrue(lock["committed"])
+        locked_view = json.loads(self.request("GET", url)[2])["data"]
+        self.assertEqual(locked_view["committed_actions"], [])
+        self.assertEqual(locked_view["legal_actions"], [])
         self.assertEqual(self.request("POST", url + "/forecast", body=projection)[0], 409)
         resolve = {"request_id": new_id(), "revision": lock["revision"]}
         status, _, raw = self.request("POST", url + "/resolve", body=resolve)
