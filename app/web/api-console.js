@@ -26,6 +26,23 @@ function save(name, value) {
 }
 function error(message) { $("error").hidden = !message; $("error").textContent = message || ""; }
 function missionPath(id) { return "/matches/" + encodeURIComponent(id); }
+const isId = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+function pendingRecord(value) {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || !value.body || !isId(value.body.request_id)) throw new Error("Invalid retry record.");
+  const match = /^\/matches\/([0-9a-f]{32})(?:\/(commit|resolve|advance))?$/.exec(value.path);
+  const fields = Object.keys(value.body).sort().join(",");
+  if (value.path === "/matches" && value.method === "POST" && fields === "request_id,scenario_id" &&
+      typeof value.body.scenario_id === "string") return value;
+  if (!match || !Number.isInteger(value.body.revision) || value.body.revision < 0) throw new Error("Invalid retry record.");
+  if (!match[2] && value.method === "DELETE" && fields === "confirm,request_id,revision" && value.body.confirm === true) return value;
+  if (value.method !== "POST") throw new Error("Invalid retry record.");
+  if (match[2] === "commit" && fields === "actions,observation_token,request_id,revision" &&
+      Array.isArray(value.body.actions) && typeof value.body.observation_token === "string" &&
+      /^[0-9a-f]{64}$/.test(value.body.observation_token)) return value;
+  if (["resolve","advance"].includes(match[2]) && fields === "request_id,revision") return value;
+  throw new Error("Invalid retry record.");
+}
 
 class APIError extends Error {
   constructor(message, status) { super(message); this.status = status; }
@@ -253,14 +270,20 @@ async function sendPending() {
     }
     throw e;
   }
-  // Record receipt recovery before deleting the retry record. A reload after
-  // a successful create can reopen the exact mission, never create a second.
-  save(ACTIVE,receipt.deleted?null:receipt.match_id);
-  save(PENDING,null);pending=null;
-  save(DRAFT,null);
+  const target = cmd.path.split("/")[2];
+  const operation = cmd.path === "/matches" ? "create" : cmd.method === "DELETE" ? "delete" : cmd.path.split("/")[3];
+  if (!receipt || receipt.request_id !== cmd.body.request_id || receipt.operation !== operation ||
+      !isId(receipt.match_id) || (target && receipt.match_id !== target) ||
+      receipt.deleted !== (operation === "delete")) {
+    throw new Error("Mutation receipt does not match the saved command. Retry remains pending.");
+  }
   // Never leave an old revision actionable after a confirmed mutation,
-  // even when the subsequent GET fails.
+  // even if storage or the subsequent GET fails.
   view=null;draft=[];$("mission").hidden=true;$("home").hidden=false;
+  // Record receipt recovery before deleting the retry record.
+  save(ACTIVE,receipt.deleted?null:receipt.match_id);
+  save(DRAFT,null);
+  save(PENDING,null);pending=null;
   if(receipt.deleted) await showHome();
   else await openMission(receipt.match_id);
 }
@@ -302,7 +325,7 @@ $("advance").addEventListener("click",()=>run(()=>mutate(current("advance"),"POS
 $("more").addEventListener("click",()=>run(debrief));
 $("delete").addEventListener("click",()=>{if(confirm("Permanently delete this mission?"))run(()=>mutate(missionPath(view.match_id),"DELETE",{revision:view.revision,confirm:true}));});
 run(async()=>{
-  try { const probe="parallax.probe";save(probe,1);save(probe,null);pending=saved(PENDING); }
+  try { const probe="parallax.probe";save(probe,1);save(probe,null);pending=pendingRecord(saved(PENDING)); }
   catch(e) {storageReady=false;throw new Error("Session storage is unavailable or corrupt. Mutations are disabled to protect retry identity.");}
   await refresh();
   if(!pending && saved(ACTIVE)) await openMission(saved(ACTIVE));
