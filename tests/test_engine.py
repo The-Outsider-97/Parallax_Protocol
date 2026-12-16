@@ -385,10 +385,31 @@ class InformationTests(EngineFixture):
                 round_no, len(group), extent([d.stability for d in group]),
                 extent([d.offline for d in group]), extent([d.delivered for d in group]),
                 obs.demand_schedule[round_no - 1], sum(d.outcome != "active" for d in group),
-                reports,
+                reports, sum(d.outcome == "collapse" for d in group),
+                sum(d.outcome == "victory" for d in group),
             ))
         self.assertEqual(projection.points, tuple(expected))
         self.assertEqual(projection, forecast(obs, actions, horizon=horizon, max_hypotheses=limit))
+
+    def test_forecast_final_round_distinguishes_collapse_and_victory(self):
+        # Both outcomes are terminal on round 1. Counts must distinguish
+        # them; a terminal count alone is not a useful lookahead objective.
+        safe = replace(self.scenario, rounds=1, demand=(20,), events=(),
+                       relays=tuple(replace(r, strain=0, compromised=False)
+                                    for r in self.scenario.relays))
+        critical = replace(safe, relays=tuple(replace(r, strain=84, compromised=True)
+                                             for r in safe.relays))
+        # Verify all readings by granting a current-round audit in these
+        # trusted test snapshots, without exposing true data to the forecast.
+        for scenario, expected in ((safe, (0, 1)), (critical, (1, 0))):
+            state = self.fresh(scenario)
+            state = replace(state, relays=tuple(replace(r, audit_until=1) for r in state.relays))
+            projection = forecast(observe(state), (), horizon=1, max_hypotheses=16)
+            point = projection.points[0]
+            self.assertEqual(point.terminal_samples, point.samples)
+            self.assertEqual((point.collapse_samples, point.victory_samples),
+                             tuple(value * point.samples for value in expected))
+            self.assertEqual(point.samples, projection.hypothesis_count)
 
     def test_forecast_budget_no_fabricated_projection(self):
         obs = observe(self.fresh())
