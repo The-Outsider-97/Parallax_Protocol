@@ -83,6 +83,14 @@ def available_intents(pool: tuple[tuple[Action, ...], ...]) -> list[str]:
     return [i for i in INTENTS if i == "hold" or kinds & INTENT_KINDS[i]]
 
 
+def intent_matches(actions: tuple[Action, ...], intent: str | None) -> int:
+    if intent is None:
+        return 0
+    if intent == "hold":
+        return int(not actions)
+    return sum(a.kind in INTENT_KINDS[intent] for a in actions)
+
+
 def select(obs: Observation, pool: tuple[tuple[Action, ...], ...], *,
            intent: str | None = None, targets: tuple[str, ...] = ()) -> SearchDecision:
     if intent is not None and intent not in available_intents(pool):
@@ -96,8 +104,7 @@ def select(obs: Observation, pool: tuple[tuple[Action, ...], ...], *,
         # Trust is public and the engine forecasts it; no hidden-state score.
         trust_deficit = sum(max(0, obs.tuning.hostile_trust + 1 - lo)
                             for p in points for _, lo, _ in p.faction_trust_ranges)
-        intent_match = int(not actions) if intent == "hold" else sum(
-            a.kind in INTENT_KINDS[intent] for a in actions) if intent else 0
+        intent_match = intent_matches(actions, intent)
         target_match = sum(a.target in targets and a.kind in ("audit", "stabilize", "quarantine", "reroute")
                            for a in actions) if intent else 0
         score = (
@@ -115,7 +122,8 @@ def select(obs: Observation, pool: tuple[tuple[Action, ...], ...], *,
                                 projection.search_nodes, score)
         if best is None or result.score > best.score:
             best = result
-    assert best is not None
+    if best is None:
+        raise InvalidActionError("No candidate was evaluated.")
     return best
 
 

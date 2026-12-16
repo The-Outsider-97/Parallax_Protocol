@@ -5,21 +5,21 @@ shared opponent memory or private replay is passed to the subprocess.
 """
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from queue import Empty, Queue
+import shutil
+import tempfile
 import subprocess
-import signal
-from threading import RLock, Thread
+from threading import RLock
 from time import perf_counter_ns
 from uuid import uuid4
 
 from controllers.protocol import (
-    VERSION, SLAI_REVISION, frame, read_frame, request, response, feature_digest,
+    VERSION, SLAI_ALLOWED_REVISIONS, MAX_FRAME, frame, decode_frame, request, response, feature_digest,
 )
-from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, select
+from controllers.search import SEARCH_VERSION, candidate_pool, available_intents, intent_matches, select
+from controllers.transport import WorkerTransport
 from core.observation import Observation, observation_digest
 from core.state import Action
 from utils.pp_errors import (
@@ -27,8 +27,9 @@ from utils.pp_errors import (
     ControllerTimeoutError, InvalidActionError, MatchStateError,
 )
 
-POLICY_VERSION = "slai-intent-1/" + SEARCH_VERSION
+POLICY_VERSION = "slai-intent-2/" + SEARCH_VERSION
 WORKER = Path(__file__).with_name("worker.py").resolve()
+PROJECT_ROOT = WORKER.parents[1]
 
 
 def public_features(obs: Observation, pool: tuple[tuple[Action, ...], ...]) -> dict:
@@ -52,6 +53,11 @@ def public_features(obs: Observation, pool: tuple[tuple[Action, ...], ...]) -> d
     ):
         if condition:
             facts.add(("grid", name))
+    relays = {r.id: r for r in obs.relays}
+    coupled = {r.id: 0 for r in obs.relays}
+    for trunk in obs.trunks:
+        coupled[trunk.a] += relays[trunk.b].strain * trunk.integrity
+        coupled[trunk.b] += relays[trunk.a].strain * trunk.integrity
     for index, relay in enumerate(obs.relays):
         subject = f"relay-{index}"
         before = previous.get(relay.id)
@@ -62,6 +68,9 @@ def public_features(obs: Observation, pool: tuple[tuple[Action, ...], ...]) -> d
             ("rising", not relay.offline and before is not None
              and before.verified == relay.verified and relay.strain > before.strain),
             ("degrading", not relay.offline and relay.strain >= t.degrading_at),
+            ("damaged", not relay.offline and relay.integrity < t.reset_min_integrity + 20),
+            ("loaded", not relay.offline and 4 * relay.load >= 3 * relay.capacity),
+            ("coupled_risk", not relay.offline and coupled[relay.id] >= 100 * t.compromised_at),
             ("disclosed_shock", any(e.kind == "strain" and e.target == relay.id
                                     and e.round == obs.round and e.amount > 0 for e in obs.events)),
         ):
@@ -72,6 +81,13 @@ def public_features(obs: Observation, pool: tuple[tuple[Action, ...], ...]) -> d
 
 
 @dataclass(frozen=True)
+class AgentCall:
+    agent: str
+    operation: str
+    elapsed_us: int
+
+
+@dataclass(frozen=True)
 class DecisionEvidence:
     observation_token: str
     request_id: str
@@ -79,6 +95,8 @@ class DecisionEvidence:
     targets: tuple[str, ...]
     agents: tuple[str, ...]
     conclusions: tuple[str, ...]
+    calls: tuple[AgentCall, ...]
+    intent_matched: bool
     actions: tuple[Action, ...]
     candidates: int
     hypotheses: int
@@ -88,16 +106,18 @@ class DecisionEvidence:
     search_ms: int
 
 
-def _check_checkout(root: Path) -> None:
+def _check_checkout(root: Path) -> str:
     try:
         # Bind the actual checkout, not a self-reported version string.
         def git(*args):
             return subprocess.run(["git", "-C", str(root), *args], check=True,
                                   capture_output=True, text=True, timeout=15).stdout.strip()
-        if git("rev-parse", "HEAD") != SLAI_REVISION:
-            raise ControllerDependencyError("SLAI checkout is not the pinned compatible revision.")
+        revision = git("rev-parse", "HEAD")
+        if revision not in SLAI_ALLOWED_REVISIONS:
+            raise ControllerDependencyError("SLAI checkout is not a reviewed pinned revision.")
         if git("status", "--porcelain", "--untracked-files=no"):
             raise ControllerDependencyError("Use a dedicated clean SLAI checkout for evaluation.")
+        return revision
     except (OSError, subprocess.SubprocessError) as exc:
         raise ControllerDependencyError("Could not verify the SLAI checkout revision.") from exc
 
@@ -121,56 +141,38 @@ class SLAIController:
                 raise OSError("Invalid interpreter or checkout.")
         except OSError as exc:
             raise ControllerDependencyError("Explicit SLAI interpreter and checkout are required.") from exc
+        if (self.checkout == PROJECT_ROOT or self.checkout in PROJECT_ROOT.parents
+                or PROJECT_ROOT in self.checkout.parents):
+            raise ControllerDependencyError("SLAI worker checkout must be outside the Parallax repository.")
         self.mode = mode
         self.startup_timeout, self.decision_timeout = startup_timeout, decision_timeout
         self._lock = RLock()
-        self._process = None
+        self._transport = None
         self._closed = False
-        self._stderr = deque(maxlen=32)
-        self._stderr_thread = None
-        self._io_thread = None
+        self._diagnostics = ""
+        self._staging = None
+        self.revision = None
         self.decisions = 0
         self.failures = 0
         self.timeouts = 0
         self.startup_ms = None
         self.last_decision: DecisionEvidence | None = None
 
-    def _drain_stderr(self, process) -> None:
-        try:
-            while chunk := process.stderr.read(4096):
-                self._stderr.append(chunk)
-        except (OSError, ValueError):
-            return
-
     def _stop(self, *, graceful: bool = False) -> None:
-        process, self._process = self._process, None
+        transport, self._transport = self._transport, None
         self._closed = True
-        if process is None:
-            return
-        if graceful and process.poll() is None:
-            process.stdin.close()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
         try:
-            if os.name == "posix":
-                # Kill the dedicated process group, including any descendants
-                # that inherited pipe handles. Never signal the game host.
-                os.killpg(process.pid, signal.SIGKILL)
-            elif process.poll() is None:
-                process.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired as exc:
-            raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
-        for thread in (self._io_thread, self._stderr_thread):
-            if thread is not None:
-                thread.join(timeout=2)
-        for stream in (process.stdin, process.stdout, process.stderr):
-            stream.close()
+            if transport is not None:
+                try:
+                    transport.close(graceful=graceful)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
+                finally:
+                    self._diagnostics = transport.diagnostic_tail()
+        finally:
+            staging, self._staging = self._staging, None
+            if staging is not None:
+                staging.cleanup()
 
     def close(self) -> None:
         with self._lock:
@@ -178,7 +180,7 @@ class SLAIController:
 
     def diagnostic_tail(self) -> str:
         """Local operator diagnostics only; never part of a decision response."""
-        return b"".join(list(self._stderr)).decode("utf-8", errors="replace")
+        return self._transport.diagnostic_tail() if self._transport is not None else self._diagnostics
 
     def __enter__(self):
         self.start()
@@ -188,68 +190,62 @@ class SLAIController:
         self.close()
 
     def _exchange(self, outgoing: dict | None, timeout: float) -> dict:
-        process = self._process
-        if process is None or process.poll() is not None:
+        if self._transport is None:
             raise ControllerExecutionError("SLAI worker is not running.")
-        data = frame(outgoing) if outgoing is not None else None
-        result = Queue(maxsize=1)
-        def io():
-            try:
-                if data is not None:
-                    remaining = memoryview(data)
-                    while remaining:
-                        n = process.stdin.write(remaining)
-                        if not n:
-                            raise OSError("Worker pipe closed.")
-                        remaining = remaining[n:]
-                    process.stdin.flush()
-                result.put((True, read_frame(process.stdout)))
-            except (OSError, ValueError) as exc:
-                result.put((False, exc))
-        self._io_thread = Thread(target=io, name="parallax-slai-io", daemon=True)
-        self._io_thread.start()
         try:
-            ok, value = result.get(timeout=timeout)
-        except Empty as exc:
+            return decode_frame(self._transport.exchange(
+                frame(outgoing) if outgoing is not None else None, timeout))
+        except TimeoutError as exc:
             self.timeouts += 1
-            self._stop()
             raise ControllerTimeoutError("SLAI worker exceeded its response deadline.") from exc
-        self._io_thread.join(timeout=1)
-        if not ok:
-            raise ControllerProtocolError("SLAI worker response was absent or malformed.") from value
-        return value
+        except ValueError as exc:
+            raise ControllerProtocolError("SLAI worker response was absent or malformed.") from exc
+        except OSError as exc:
+            raise ControllerExecutionError("SLAI worker pipe or process failed.") from exc
 
     def start(self) -> None:
         with self._lock:
             if self._closed:
                 raise ControllerExecutionError("Closed SLAI controller cannot be restarted.")
-            if self._process is not None:
-                if self._process.poll() is not None:
+            if self._transport is not None:
+                if self._transport.process.poll() is not None:
                     self._stop()
                     raise ControllerExecutionError("SLAI worker exited.")
                 return
-            _check_checkout(self.checkout)
+            self.revision = _check_checkout(self.checkout)
             started = perf_counter_ns()
             # Do not inherit application tokens, PYTHONPATH, model credentials,
             # or arbitrary user-supplied command-line flags.
-            keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
-                    "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-                    "LANG", "LC_ALL", "LD_LIBRARY_PATH"}
+            keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"}
             env = {k: v for k, v in os.environ.items() if k.upper() in keep}
             env["PARALLAX_WORKER_MODE"] = self.mode
             env["OMP_NUM_THREADS"] = "1"
             try:
-                self._process = subprocess.Popen(
-                    [str(self.python), "-I", "-u", str(WORKER), str(self.checkout)],
-                    cwd=self.checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, shell=False, bufsize=0,
-                    start_new_session=(os.name == "posix"),
+                # The worker import path contains only its protocol and utility
+                # dependencies, not the game source/config/replay directory.
+                self._staging = tempfile.TemporaryDirectory(prefix="parallax-worker-")
+                stage = Path(self._staging.name).resolve()
+                for relative in ("controllers/worker.py", "controllers/protocol.py",
+                                 "utils/pp_helpers.py", "utils/pp_errors.py"):
+                    target = stage / relative
+                    target.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(PROJECT_ROOT / relative, target)
+                for package in ("controllers", "utils"):
+                    (stage / package / "__init__.py").touch()
+                home = stage / "home"
+                home.mkdir()
+                env.update({key: str(home) for key in
+                            ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR")})
+                env["XDG_CACHE_HOME"] = str(home / "cache")
+                env["XDG_CONFIG_HOME"] = str(home / "config")
+                env["XDG_DATA_HOME"] = str(home / "data")
+                self._transport = WorkerTransport(
+                    [str(self.python), "-I", "-u", str(stage / "controllers/worker.py"),
+                     str(self.checkout), self.revision],
+                    cwd=self.checkout, env=env, max_frame=MAX_FRAME,
                 )
-                self._stderr_thread = Thread(target=self._drain_stderr, args=(self._process,),
-                                             name="parallax-slai-stderr", daemon=True)
-                self._stderr_thread.start()
                 ready = self._exchange(None, self.startup_timeout)
-                expected = {"protocol": VERSION, "status": "ready", "revision": SLAI_REVISION,
+                expected = {"protocol": VERSION, "status": "ready", "revision": self.revision,
                             "mode": self.mode, "agents": ["reasoning", "planning"] if self.mode == "full" else ["reasoning"]}
                 if ready != expected:
                     raise ControllerDependencyError("Required SLAI agents did not initialize.")
@@ -288,7 +284,9 @@ class SLAIController:
                 choice = select(obs, pool, intent=result["intent"], targets=targets)
                 self.last_decision = DecisionEvidence(
                     req["observation_token"], req["request_id"], result["intent"], targets,
-                    tuple(result["agents"]), tuple(result["conclusions"]), choice.actions,
+                    tuple(result["agents"]), tuple(result["conclusions"]),
+                    tuple(AgentCall(**call) for call in result["calls"]),
+                    bool(intent_matches(choice.actions, result["intent"])), choice.actions,
                     choice.candidate_count, choice.hypothesis_count, choice.search_nodes,
                     choice.score, worker_ms, (perf_counter_ns() - started) // 1_000_000,
                 )
