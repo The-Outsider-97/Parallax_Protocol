@@ -45,7 +45,8 @@ class MissionSession:
 
     Every mutation is locked and publishes its successor only after full
     validation. Repeated/stale requests fail without duplicate execution.
-    Checkpoints are allowed only without an unresolved commitment.
+    Replay-only checkpoints require no unresolved commitment; private durable
+    snapshots preserve unresolved batches and their exact revision.
     """
     def __init__(self, match_id: str, participant: str, scenario: Scenario):
         if any(type(x) is not str or not x or len(x) > 128 for x in (match_id, participant)):
