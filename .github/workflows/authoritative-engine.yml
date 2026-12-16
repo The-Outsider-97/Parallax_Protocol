@@ -15,11 +15,12 @@ permissions:
 
 jobs:
   engine:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout Parallax
@@ -45,3 +46,7 @@ jobs:
         run: |
           python -m compileall -q app api core services utils tests
           python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Validate actual launcher and private database
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.slai-dependency
+        run: python -c "import subprocess, sys, tempfile; from pathlib import Path; tmp = tempfile.TemporaryDirectory(); subprocess.run([sys.executable, '-m', 'app', '--check', '--data-dir', str(Path(tmp.name) / 'data')], check=True); tmp.cleanup()"
