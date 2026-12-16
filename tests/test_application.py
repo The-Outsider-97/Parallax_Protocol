@@ -375,6 +375,36 @@ class HTTPTests(ApplicationFixture):
         self.assertNotIn("compromised", data["observation"]["relays"][0])
         self.assertNotIn("state_digest", data["observation"])
 
+    def test_competitive_http_assets_authentication_and_sealed_replays(self):
+        self.assertEqual(self.request("GET", "/api/v1/competitions")[0], 401)
+        self.login()
+        for asset in ("/competitive.html", "/client/main.js", "/client/app.js", "/client/style.css"):
+            status, _, raw = self.request("GET", asset)
+            self.assertEqual(status, 200)
+            self.assertTrue(raw)
+        body = {"request_id": new_id(), "scenario_id": "kappa-01", "mode": "PvN"}
+        self.assertEqual(self.request("POST", "/api/v1/competitions", body=body, marker=False)[0], 401)
+        status, _, raw = self.request("POST", "/api/v1/competitions", body=body)
+        self.assertEqual(status, 201)
+        mid = json.loads(raw)["data"]["match_id"]
+        url = "/api/v1/competitions/" + mid
+        view = json.loads(self.request("GET", url)[2])["data"]
+        self.assertIsNone(view["result"])
+        self.assertNotIn("right", view)
+        self.assertEqual(self.request("GET", url+"/replay/right")[0], 403)
+        token = view["human"]["observation_token"]
+        self.assertEqual(self.request("POST", url+"/forecast", body={
+            "revision": 0, "observation_token": token, "actions": [], "horizon": 1,
+            "max_hypotheses": 8
+        })[0], 200)
+        step = {"request_id": new_id(), "revision": 0, "observation_token": token, "actions": []}
+        first = self.request("POST", url+"/step", body=step)
+        self.assertEqual(first[0], 200)
+        self.assertEqual(self.request("POST", url+"/step", body=step)[2], first[2])
+        self.assertEqual(self.request("POST", url+"/step", body={**step, "request_id": new_id()})[0], 409)
+        self.assertEqual(self.request("POST", url+"/cancel", body={"request_id": new_id(), "revision": 1})[0], 200)
+        self.assertEqual(self.request("GET", url+"/replay/left")[0], 403)
+
     def test_full_api_lifecycle_and_observation_boundary(self):
         self.login()
         body = {"request_id": new_id(), "scenario_id": "kappa-01"}

@@ -131,3 +131,46 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 Application regressions exercise actual temporary SQLite files, restart with empty/nonempty committed batches, concurrent retries, independent database connections, mission capacity, transaction rollback via SQLite trigger, checkpoint/receipt corruption, terminal export, debrief paging, loopback authentication, request marker and Origin checks, invalid/oversized JSON, and actual API round transitions. They do not mock the rules engine or configuration infrastructure. Run the entire suite against the actual pinned SLAI checkout before release.
+
+## Parallel Operations — pp-parallel-1
+
+The existing Solo routes and database remain unchanged. The new local operator
+routes use the same session cookie, mutation marker and strict request contract.
+Competition pairs live in `pp-core-2/competitions.sqlite3` with separate WAL and
+backups. Both verified replay checkpoints, immutable receipt and agent evidence
+commit in one SQLite transaction. The database is never served as static content.
+
+| Method | Path after /api/v1 | Contract |
+| --- | --- | --- |
+| GET | /competition-health | Supported modes and whether both SLAI paths were configured (not a runtime health claim) |
+| GET | /competitions | offset/limit; summary rows only |
+| POST | /competitions | request_id, scenario_id, mode (PvN/PvS/NvS/SvS) |
+| GET | /competitions/{match_id} | Current summary, controller labels, human observation/legality/costs if applicable, terminal result only when both terminate |
+| POST | /competitions/{match_id}/step | request_id, revision; add actions AND observation_token only while a human mission is planning |
+| POST | /competitions/{match_id}/forecast | revision, observation_token, actions and existing bounded forecast options; human planning only |
+| POST | /competitions/{match_id}/cancel | request_id, revision; active only |
+| GET | /competitions/{match_id}/replay/{side} | left/right verified private replay, only after both terminate |
+
+Create returns HTTP 201; mutations return a receipt containing exactly
+request_id, operation, match_id, revision and status. Reusing an identical
+request ID returns its original receipt, even across restart. Reusing it for
+another payload returns conflict. Each successful step increments pair revision
+once; both active sides resolve the same round or neither does. If one side
+terminates early, it stays frozen, and only the other advances. If the human
+side is terminal or there is no human, omit actions and observation_token.
+Controller failure aborts the step; no fallback or manufactured loss is used.
+Only one competitive mutation can run per application process at once; a busy
+response permits retry. Cross-process optimistic revision and receipt checks
+prevent duplicate publication, not duplicate computational work. Cancellation
+cannot interrupt an in-flight agent call; bounded worker deadlines apply.
+
+Active or canceled views do not disclose the opponent's outcome, phase,
+actions, observations, seed, agent traces, private digests or replays. The local
+operator owns the human side; AI-only modes do not expose live observations.
+Terminal comparison uses compare_missions; terminal result includes both engine
+summaries, frozen controller versions, actual agent call evidence and the seed
+if generated. A canceled match does not publish a winner or private replays.
+This is not remote participant authentication or protection against a local user
+who can inspect private files or process memory. Controller timing can itself
+be an information side channel; no formal noninterference or security sandbox
+claim is made. The built client is served under /competitive.html and /client/.

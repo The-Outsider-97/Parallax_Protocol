@@ -1,0 +1,1451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Parallax Protocol — Refined Deterministic Prototype</title>
+<style>
+  :root{
+    --bg:#070b16; --panel:#0f1930; --panel-2:#13213f; --accent:#68e0ff;
+    --danger:#ff6b7a; --ok:#7dffbf; --warn:#ffcc66; --text:#d9ebff; --muted:#8fa8cb;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:radial-gradient(circle at 20% 10%,#101f40 0%,var(--bg) 55%);
+    color:var(--text); font-family:Inter,"Segoe UI",Roboto,sans-serif; min-height:100vh; padding:20px;
+  }
+  .frame{display:grid; grid-template-columns:310px 1fr 350px; gap:14px; height:calc(100vh - 40px);}
+  .panel{
+    background:linear-gradient(180deg,var(--panel) 0%,#0b1428 100%);
+    border:1px solid #2a3f68; border-radius:14px; padding:14px;
+    box-shadow:0 0 0 1px rgba(104,224,255,.08),0 18px 40px rgba(0,0,0,.35);
+    overflow:auto;
+  }
+  h1,h2,h3{margin:0 0 8px; font-weight:700; letter-spacing:.4px;}
+  h1{font-size:19px; color:var(--accent);}
+  h2{font-size:11px; color:#bcd8ff; text-transform:uppercase; letter-spacing:1.2px; margin-top:16px;}
+  p,li{color:var(--muted); font-size:12px; line-height:1.5;}
+  ul{margin:0; padding-left:16px;}
+
+  .core{display:grid; grid-template-rows:auto 1fr auto; gap:12px;}
+
+  .hud{display:grid; grid-template-columns:repeat(3,1fr); gap:10px;}
+  .stat{background:var(--panel-2); border:1px solid #304d7e; border-radius:10px; padding:10px;}
+  .stat .lbl{font-size:10px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);}
+  .val{font-size:22px; font-weight:700; color:#fff; line-height:1.2;}
+  .ok{color:var(--ok);} .danger{color:var(--danger);} .warn{color:var(--warn);}
+
+  .resbar{display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;}
+  .chip{
+    font-size:11px; background:#0e1c36; border:1px solid #2f4e80; border-radius:999px;
+    padding:4px 10px; color:#a9c8f5;
+  }
+  .chip b{color:#fff;}
+  .chip.low{border-color:#7a3340; color:#ffb3bd;}
+  .chip.good{border-color:#3f8a6a; color:#b6ffe0;}
+
+  .board-wrap{
+    display:grid; place-items:center; background:#0b1428; border-radius:14px;
+    border:1px solid #2a3f68; padding:10px; position:relative; overflow:hidden;
+  }
+  .orbit{
+    width:min(560px,100%); aspect-ratio:1/1; border-radius:50%;
+    border:2px dashed #39598b; display:grid; place-items:center; position:relative;
+  }
+  .core-node{
+    width:120px; height:120px; border-radius:50%;
+    background:radial-gradient(circle at 30% 30%,#9beeff,#2a5d86 70%);
+    box-shadow:0 0 35px rgba(104,224,255,.45); border:2px solid #a5edff; z-index:2;
+  }
+  .node{
+    position:absolute; width:92px; height:88px; border-radius:14px;
+    border:2px solid #6ba9ff; background:linear-gradient(160deg,#1c325f,#0f1d3d);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    color:#cbe5ff; font-size:10px; text-align:center; padding:5px; cursor:pointer;
+    transition:transform .12s ease, box-shadow .12s ease, border-color .12s ease;
+  }
+  .node:hover{transform:scale(1.05);}
+  .node .nid{font-size:13px; font-weight:700; color:#fff;}
+  .node .npct{font-size:15px; font-weight:700;}
+  .node .nst{font-size:9px; text-transform:uppercase; letter-spacing:.6px;}
+  .node .nload{font-size:9px; color:#8fa8cb; margin-top:1px;}
+  .node .bar{width:100%; height:3px; background:#0a1730; border-radius:2px; margin-top:4px; overflow:hidden;}
+  .node .bar i{display:block; height:100%; background:currentColor;}
+  .node.stable{color:var(--ok); border-color:#3f8a6a;}
+  .node.degrading{color:var(--warn); border-color:#8a743f;}
+  .node.compromised{color:var(--danger); border-color:#8a3f4c;}
+  .node.offline{color:#5a6b85; border-color:#2a3550; opacity:.65; background:#0a1120;}
+  .node.targetable{box-shadow:0 0 0 2px rgba(104,224,255,.6);}
+  .node.audited::after{
+    content:"EXACT"; position:absolute; top:-8px; right:-8px; font-size:7px; font-weight:700;
+    background:var(--accent); color:#001626; padding:2px 4px; border-radius:4px; letter-spacing:.5px;
+  }
+  .node.ghost::after{
+    content:"?"; position:absolute; top:-7px; right:-7px; font-size:9px; font-weight:700;
+    background:#7a3340; color:#ffd7dc; width:14px; height:14px; border-radius:50%;
+    display:grid; place-items:center;
+  }
+  .node.repairing::after{
+    content:"🔧"; position:absolute; top:-8px; left:-8px; font-size:12px;
+  }
+  .n1{top:10%; left:20%;} .n2{top:4%; right:22%;} .n3{right:2%; top:41%;}
+  .n4{right:16%; bottom:10%;} .n5{left:16%; bottom:10%;} .n6{left:2%; top:41%;}
+
+  .phase{display:grid; grid-template-columns:repeat(4,1fr); gap:8px;}
+  .phase div{
+    background:#132543; border:1px solid #2f4e80; border-radius:8px; padding:7px;
+    font-size:10px; text-align:center; color:#aac8f3; text-transform:uppercase; letter-spacing:.7px;
+  }
+  .phase .active{
+    background:#1a3860; color:#dff6ff; border-color:var(--accent);
+    box-shadow:0 0 0 1px rgba(104,224,255,.5) inset;
+  }
+
+  .card{
+    background:#122242; border:1px solid #2f4e80; border-radius:10px; padding:9px; margin-bottom:8px;
+    cursor:pointer; transition:border-color .12s ease, background .12s ease;
+  }
+  .card:hover{border-color:#4a7ec0;}
+  .card.sel{border-color:var(--accent); background:#17305a; box-shadow:0 0 0 1px rgba(104,224,255,.4) inset;}
+  .card.dis{opacity:.4; cursor:not-allowed;}
+  .card strong{display:block; font-size:12px; margin-bottom:3px; color:#e6f3ff;}
+  .card p{margin:0; font-size:10.5px; line-height:1.4;}
+  .cost{font-size:10px; color:var(--accent); margin-top:5px; letter-spacing:.3px;}
+
+  .btn{
+    display:inline-block; margin-top:8px; font-size:11px; color:#001626;
+    background:var(--accent); padding:6px 12px; border-radius:999px; font-weight:700;
+    border:none; cursor:pointer; letter-spacing:.5px;
+  }
+  .btn:disabled{background:#2a3f68; color:#7c93b8; cursor:not-allowed;}
+  .btn.ghost{background:transparent; border:1px solid #3a5a8c; color:#a9c8f5;}
+  .btn.ghost:hover{border-color:var(--accent);}
+
+  .faction{display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:11px;
+    padding:4px 6px; border-radius:6px; border:1px solid transparent;}
+  .faction.targetable{border-color:var(--accent); cursor:pointer; background:#17305a;}
+  .faction .fname{width:62px; color:#c5dcff;}
+  .faction .fbar{flex:1; height:5px; background:#0a1730; border-radius:3px; overflow:hidden; position:relative;}
+  .faction .fbar i{display:block; height:100%; background:var(--ok);}
+  .faction .fbar i.low{background:var(--danger);}
+  .faction .fbar .flev{position:absolute; top:0; bottom:0; width:1px; background:#68e0ff;}
+  .faction .fval{width:26px; text-align:right; color:#fff; font-weight:700;}
+
+  .commit-row{display:flex; justify-content:space-between; align-items:center;
+    background:#0e1c36; border:1px solid #2f4e80; border-radius:8px; padding:6px 8px;
+    font-size:11px; margin-bottom:6px;}
+  .commit-row span{color:#cbe5ff;}
+  .commit-row b{cursor:pointer; color:var(--danger);}
+
+  .proj{border-top:1px solid #24365c; margin-top:12px; padding-top:10px;}
+  .proj .row{display:flex; justify-content:space-between; font-size:11px; margin-bottom:3px;}
+  .warnbox{border:1px solid #8a743f; background:#241f10; color:var(--warn);
+    font-size:10.5px; padding:7px; border-radius:8px; margin-top:8px; line-height:1.4;}
+  .infobox{border:1px solid #2f4e80; background:#0e1c36; color:#a9c8f5;
+    font-size:10.5px; padding:7px; border-radius:8px; margin-top:8px; line-height:1.4;}
+
+  .modal{position:fixed; inset:0; background:rgba(3,7,16,.82); display:none;
+    place-items:center; z-index:99; padding:20px;}
+  .modal.on{display:grid;}
+  .modal-box{background:var(--panel); border:1px solid #2a3f68; border-radius:14px;
+    padding:20px; max-width:600px; width:100%; max-height:85vh; overflow:auto;}
+  .feed{font-size:10.5px; color:var(--muted); line-height:1.55;}
+  .feed .r{color:var(--accent); font-weight:700;}
+
+  .tooltip{
+    position:fixed; pointer-events:none; z-index:100;
+    background:#0b1428; border:1px solid #3a5a8c; border-radius:10px;
+    padding:10px 12px; font-size:11px; color:#d9ebff;
+    max-width:300px; display:none;
+    box-shadow:0 8px 24px rgba(0,0,0,.5);
+  }
+  .tooltip.on{display:block;}
+  .tt-title{font-weight:700; color:var(--accent); margin-bottom:4px; font-size:12px;}
+  .tt-row{display:flex; justify-content:space-between; margin-bottom:2px; gap:12px;}
+  .tt-row span:last-child{color:#fff; font-weight:600; white-space:nowrap;}
+  .tt-sep{border-top:1px solid #24365c; margin:6px 0;}
+  .tt-total{border-top:1px solid #24365c; padding-top:4px; margin-top:4px;}
+  .tt-total span:last-child{color:var(--accent);}
+  .tt-audit{color:var(--ok); font-size:10px;}
+  .tt-ghost{color:var(--danger); font-size:10px;}
+
+  .harness-table{width:100%; border-collapse:collapse; font-size:11px; margin:10px 0;}
+  .harness-table th,.harness-table td{padding:6px 8px; border-bottom:1px solid #24365c; text-align:left;}
+  .harness-table th{color:#8fa8cb; text-transform:uppercase; font-size:9px; letter-spacing:.8px;}
+  .harness-table td.ok{color:var(--ok);}
+  .harness-table td.warn{color:var(--warn);}
+  .harness-table td.danger{color:var(--danger);}
+</style>
+</head>
+<body>
+
+<div class="frame">
+  <aside class="panel" id="left"></aside>
+  <main class="core panel">
+    <section class="hud" id="hud"></section>
+    <section class="board-wrap"><div class="orbit" id="orbit"></div></section>
+    <section class="phase" id="phase"></section>
+  </main>
+  <aside class="panel" id="right"></aside>
+</div>
+
+<div class="modal" id="modal"><div class="modal-box" id="modalBox"></div></div>
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+/* ============================================================
+   PARALLAX PROTOCOL — refined deterministic core
+   Contract: same scenario + same action sequence => identical outcome.
+   No RNG anywhere. Integer arithmetic only in the resolver.
+   All iteration is over sorted arrays. Snapshot+delta resolution.
+   ============================================================ */
+
+const T = {
+  // physics
+  base: 1,
+  baseRampEvery: 3,
+  pressureGain: 12,
+  loadDiv: 3,
+  compromisedGrowth: 4,
+  damageDiv: 5,
+  damageCap: 12,
+  // thresholds (hysteresis for compromised)
+  degradingAt: 30,
+  compromisedAt: 55,
+  recoveredAt: 45,
+  offlineAt: 85,
+  // telemetry
+  ghostCap: 50,
+  quantize: 10,
+  // economy
+  energyRegen: 18, energyCap: 100,
+  bandwidthRegen: 9, bandwidthCap: 30,
+  creditsRegen: 4, creditsCap: 40,
+  startEnergy: 50, startBandwidth: 18, startCredits: 12,
+  // rules
+  auditRounds: 2,
+  slotTrustThreshold: 60,
+  hostileTrust: 15,
+  riskHorizon: 5,
+  stabilityFloorForWin: 60,
+  stabilityStreakTarget: 65,
+  streakTarget: 4,
+  demand: 20,
+  maxOffline: 4,
+};
+
+const SCENARIO = {
+  id: 'kappa-01',
+  name: 'Sector Kappa — Critical Surge',
+  rounds: 12,
+  relays: [
+    { id:'A2', strain:40, load:6, integrity:90 },
+    { id:'B1', strain:14, load:5, integrity:95 },
+    { id:'C4', strain:66, load:7, integrity:70 }, // compromised at start, hidden
+    { id:'D3', strain:18, load:4, integrity:88 },
+    { id:'E2', strain:50, load:6, integrity:80 },
+    { id:'F6', strain:24, load:5, integrity:92 },
+  ],
+  edges: [
+    ['A2','B1',80], ['B1','C4',90], ['C4','D3',70],
+    ['D3','E2',85], ['E2','F6',60], ['F6','A2',75],
+  ],
+  factions: [
+    { id:'helios',   name:'Helios',   trust:62, sincere:true,
+      leverageKind:'energy',   leverageThreshold:70, leverageAmount:5 },
+    { id:'verdant',  name:'Verdant',  trust:48, sincere:false,
+      leverageKind:'bandwidth', leverageThreshold:65, leverageAmount:2 },
+    { id:'meridian', name:'Meridian', trust:70, sincere:true,
+      leverageKind:'credits',  leverageThreshold:75, leverageAmount:4 },
+  ],
+  events: [
+    { round:5,  revealRound:3,  type:'strain', target:'E2', amount:14,
+      text:'Solar flare window: E2 will absorb +14 strain.' },
+    { round:8,  revealRound:6,  type:'edge', a:'B1', b:'C4', amount:-25,
+      text:'B1–C4 trunk degrading: coupling integrity −25.' },
+    { round:11, revealRound:11, type:'strain', target:'D3', amount:20,
+      text:'Unpredicted cascade pulse hits D3.' },
+  ],
+};
+
+/* ---------- utilities ---------- */
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const clone = o => JSON.parse(JSON.stringify(o));
+const get   = (s,id) => s.relays.find(r => r.id === id);
+const byId  = (a,b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+function edgeIntegrity(s, a, b){
+  for (const e of s.edges){
+    if ((e.a===a && e.b===b) || (e.a===b && e.b===a)) return e.integrity;
+  }
+  return 0;
+}
+
+/* ---------- perception layer ---------- */
+function report(r){
+  if (r.offline) return { strain:100, load:0, offline:true };
+  const q = Math.round(r.strain / T.quantize) * T.quantize;
+  return {
+    strain: r.compromised ? Math.min(q, T.ghostCap) : q,
+    load:   r.compromised ? Math.max(0, r.load - 2) : r.load,
+    offline:false,
+  };
+}
+function stateOf(strain, offline){
+  if (offline) return 'offline';
+  if (strain >= T.compromisedAt) return 'compromised';
+  if (strain >= T.degradingAt)   return 'degrading';
+  return 'stable';
+}
+function perceive(s){
+  return s.relays.map(r => {
+    const audited = r.auditUntil >= s.round;
+    const strain  = audited ? (r.offline ? 100 : r.strain) : r.reported.strain;
+    const load    = audited ? r.load : r.reported.load;
+    return {
+      id:r.id, strain, load, offline:r.offline, audited,
+      ghosted: !audited && r.compromised,
+      state: stateOf(strain, r.offline),
+    };
+  });
+}
+function unaccounted(s){
+  const metered  = s.relays.reduce((a,r) => a + (r.offline ? 0 : r.load), 0);
+  const reported = s.relays.reduce((a,r) => a + r.reported.load, 0);
+  return metered - reported;
+}
+
+/* ---------- state construction ---------- */
+function initGame(){
+  const s = {
+    round: 1, maxRounds: SCENARIO.rounds,
+    relays: SCENARIO.relays.map(r => ({
+      ...r,
+      offline:false,
+      compromised: r.strain >= T.compromisedAt,
+      repair:0,
+      auditUntil:0,
+      reported:null,
+    })),
+    edges: SCENARIO.edges.map(([a,b,integ]) => ({ a, b, integrity:integ })),
+    factions: SCENARIO.factions.map(f => ({ ...f })),
+    events: SCENARIO.events.map(e => ({ ...e })),
+    res: { energy:T.startEnergy, bandwidth:T.startBandwidth, credits:T.startCredits },
+    pending: [], log: [],
+    streak:0, everOffline:false, everBelowDemand:false,
+    projectionHistory: [],
+    over:false, result:null,
+  };
+  for (const r of s.relays) r.reported = report(r);
+  s.log.push({ round:1, text:'Sector Kappa online. Telemetry nominal — mostly.' });
+  return s;
+}
+
+/* ---------- physics ---------- */
+function growth(s, r, round){
+  if (r.offline) return 0;
+  let pressure = 0;
+  for (const n of [...s.relays].sort(byId)){
+    if (n.id === r.id) continue;
+    const integ = edgeIntegrity(s, r.id, n.id);
+    if (!integ) continue;
+    pressure += Math.floor((n.offline ? 100 : n.strain) * integ / 100);
+  }
+  const base     = T.base + Math.floor(round / T.baseRampEvery);
+  const loadTerm = Math.floor(r.load / T.loadDiv);
+  const compTerm = r.compromised ? T.compromisedGrowth : 0;
+  const dmg      = Math.min(T.damageCap, Math.floor((100 - r.integrity) / T.damageDiv));
+  // Note: repairRelief omitted — offline relays never grow, so it would be dead code.
+  return base
+       + Math.floor(pressure * T.pressureGain / 100)
+       + loadTerm + compTerm + dmg;
+}
+
+function perceivedGrowth(s, relayId){
+  const p = perceive(s);
+  const r = p.find(x => x.id === relayId);
+  if (!r || r.offline) return null;
+  let pressure = 0;
+  for (const n of p){
+    if (n.id === relayId) continue;
+    const integ = edgeIntegrity(s, relayId, n.id);
+    if (!integ) continue;
+    pressure += Math.floor((n.offline ? 100 : n.strain) * integ / 100);
+  }
+  const base     = T.base + Math.floor(s.round / T.baseRampEvery);
+  const loadTerm = Math.floor(r.load / T.loadDiv);
+  const compTerm = r.state === 'compromised' ? T.compromisedGrowth : 0;
+  const relay    = get(s, relayId);
+  const dmg      = Math.min(T.damageCap, Math.floor((100 - relay.integrity) / T.damageDiv));
+  const pressTerm = Math.floor(pressure * T.pressureGain / 100);
+  return { base, pressure:pressTerm, load:loadTerm, compromised:compTerm, damage:dmg,
+           total: base + pressTerm + loadTerm + compTerm + dmg };
+}
+
+function stability(s){
+  const vals = s.relays.map(r => r.offline ? 100 : r.strain);
+  return Math.max(0, Math.round(100 - vals.reduce((a,b)=>a+b,0) / vals.length));
+}
+function avgTrust(s){
+  return Math.round(s.factions.reduce((a,f)=>a+f.trust,0) / s.factions.length);
+}
+function deliveredLoad(s){
+  return s.relays.reduce((sum,r) => sum + (r.offline ? 0 : r.load), 0);
+}
+
+/* ---------- belief & risk ---------- */
+function believed(s){
+  const b = clone(s);
+  const p = perceive(s);
+  for (const r of b.relays){
+    const pr = p.find(x => x.id === r.id);
+    r.strain      = pr.strain;
+    r.load        = pr.load;
+    r.offline     = pr.offline;
+    r.compromised = pr.strain >= T.compromisedAt;
+  }
+  return b;
+}
+function cascadeRisk(s, horizon = T.riskHorizon){
+  let t = believed(s);
+  for (let i = 0; i < horizon; i++) t = step(t, [], { silent:true });
+  return Math.round(100 * t.relays.filter(r => r.offline).length / t.relays.length);
+}
+function riskConfidence(s){
+  const un = unaccounted(s);
+  return clamp(100 - un * 15, 15, 100);
+}
+
+/* ---------- slots & leverage ---------- */
+function slotsFor(s){
+  let n = 2;
+  if (avgTrust(s) >= T.slotTrustThreshold) n++;
+  if (s.factions.some(f => f.trust <= T.hostileTrust)) n--;
+  return Math.max(1, n);
+}
+function leverageTotals(s){
+  const out = { energy:0, bandwidth:0, credits:0 };
+  for (const f of s.factions){
+    if (f.trust >= f.leverageThreshold) out[f.leverageKind] += f.leverageAmount;
+  }
+  return out;
+}
+function trustDrift(s, f){
+  const off = s.relays.filter(r => r.offline).length;
+  const st  = stability(s);
+  const dl  = deliveredLoad(s);
+  if (f.id === 'helios'){
+    let d = 0;
+    if (off > 0) d -= 4 * off;
+    if (off === 0 && st >= T.stabilityFloorForWin) d += 2;
+    return d;
+  }
+  if (f.id === 'verdant'){
+    return -Math.min(8, 2 * Math.max(0, T.demand - dl));
+  }
+  if (f.id === 'meridian'){
+    const reportedHot = s.relays.filter(r =>
+      !r.offline && r.reported.strain >= T.compromisedAt).length;
+    return -2 * reportedHot;
+  }
+  return 0;
+}
+
+/* ---------- actions ---------- */
+const ACTIONS = {
+  stabilize: {
+    name:'Stabilize', targetType:'relay', cost:{ energy:12 },
+    desc:'−18 strain. −2 integrity. Safe but slowly wears the hardware.',
+  },
+  hardReset: {
+    name:'Hard Reset', targetType:'relay', cost:{ energy:22 },
+    desc:'−36 strain, −18 integrity, splash +9×edge strain to every neighbour.',
+  },
+  reroute: {
+    name:'Reroute Load', targetType:'relay', cost:{ bandwidth:6 },
+    desc:'Move up to 3 load to the calmest online neighbour. Conserves total load.',
+  },
+  shed: {
+    name:'Shed Load', targetType:'relay', cost:{},
+    desc:'Remove up to 4 load. Every faction loses 2 trust.',
+  },
+  audit: {
+    name:'Signal Audit', targetType:'relay', cost:{ bandwidth:5 },
+    desc:'Reveal true strain and load on target for 2 rounds. Defeats ghosting.',
+  },
+  negotiate: {
+    name:'Negotiate', targetType:'faction', cost:{ credits:10 },
+    desc:'Sincere: +35% of gap to 100. Insincere: −25% of current. Reveals sincerity.',
+  },
+  repair: {
+    name:'Bring Online', targetType:'relay', requiresOffline:true, cost:{ energy:30 },
+    desc:'Restore an offline relay over 2 rounds to strain 50, integrity 70, load 2.',
+  },
+  reserve: {
+    name:'Reserve Draw', targetType:'self', cost:{},
+    desc:'+16 energy next round. Every faction loses 4 trust.',
+  },
+};
+
+function emptyDelta(){
+  return { strain:{}, load:{}, integrity:{}, trust:{},
+           res:{ energy:0, bandwidth:0, credits:0 }, audit:{} };
+}
+function addTo(map, key, val){ map[key] = (map[key] || 0) + val; }
+
+function actionDelta(s, a){
+  const d = emptyDelta();
+  const def = ACTIONS[a.kind];
+  for (const [k,v] of Object.entries(def.cost || {})) d.res[k] -= v;
+
+  const r = a.target ? get(s, a.target) : null;
+  switch (a.kind){
+    case 'stabilize':
+      addTo(d.strain, a.target, -18);
+      addTo(d.integrity, a.target, -2);
+      break;
+    case 'hardReset': {
+      addTo(d.strain, a.target, -36);
+      addTo(d.integrity, a.target, -18);
+      for (const n of s.relays){
+        const integ = edgeIntegrity(s, a.target, n.id);
+        if (integ) addTo(d.strain, n.id, Math.floor(9 * integ / 100));
+      }
+      break;
+    }
+    case 'reroute': {
+      const neighbours = s.relays.filter(n =>
+        n.id !== a.target && !n.offline && edgeIntegrity(s, a.target, n.id) > 0);
+      if (!neighbours.length) break;
+      neighbours.sort((x,y) => (x.strain - y.strain) || (x.id < y.id ? -1 : 1));
+      const moved = Math.min(3, r.load - 1);
+      addTo(d.load, a.target, -moved);
+      addTo(d.load, neighbours[0].id, moved);
+      break;
+    }
+    case 'shed': {
+      const moved = Math.min(4, r.load - 1);
+      addTo(d.load, a.target, -moved);
+      for (const f of s.factions) addTo(d.trust, f.id, -2);
+      break;
+    }
+    case 'audit':
+      d.audit[a.target] = s.round + T.auditRounds;
+      break;
+    case 'negotiate': {
+      const f = s.factions.find(x => x.id === a.target);
+      const delta = f.sincere
+        ?  Math.floor((100 - f.trust) * 0.35)
+        : -Math.floor(f.trust * 0.25);
+      addTo(d.trust, a.target, delta);
+      break;
+    }
+    case 'repair':
+      // structural effect handled in step(); cost already subtracted above
+      break;
+    case 'reserve':
+      for (const f of s.factions) addTo(d.trust, f.id, -4);
+      break;
+  }
+  return d;
+}
+function sumDeltas(deltas){
+  const out = emptyDelta();
+  for (const d of deltas){
+    for (const k of ['strain','load','integrity','trust'])
+      for (const [id,v] of Object.entries(d[k])) addTo(out[k], id, v);
+    for (const k of ['energy','bandwidth','credits']) out.res[k] += d.res[k];
+    for (const [id,until] of Object.entries(d.audit))
+      out.audit[id] = Math.max(out.audit[id] || 0, until);
+  }
+  return out;
+}
+
+function canCommitDetailed(state, actions, kind, target){
+  const def = ACTIONS[kind];
+  if (!def) return { ok:false, why:'Unknown action' };
+  if (actions.length >= slotsFor(state)) return { ok:false, why:'No free slots' };
+  if (actions.some(a => a.kind === kind && a.target === target))
+    return { ok:false, why:'Already committed' };
+
+  const cc = {};
+  for (const a of actions){
+    for (const [k,v] of Object.entries(ACTIONS[a.kind].cost || {}))
+      cc[k] = (cc[k] || 0) + v;
+  }
+  for (const [k,v] of Object.entries(def.cost || {})){
+    if ((state.res[k] || 0) - (cc[k] || 0) < v)
+      return { ok:false, why:`Not enough ${k}` };
+  }
+
+  if (def.targetType === 'relay'){
+    const r = get(state, target);
+    if (!r) return { ok:false, why:'No target' };
+    if (def.requiresOffline){
+      if (!r.offline) return { ok:false, why:'Target must be offline' };
+      if (r.repair > 0) return { ok:false, why:'Already under repair' };
+    } else {
+      if (r.offline) return { ok:false, why:'Relay offline — use Bring Online' };
+      if (r.repair > 0) return { ok:false, why:'Relay under repair' };
+    }
+    if (kind === 'hardReset' && r.integrity < 40)
+      return { ok:false, why:'Integrity too low for hard reset' };
+    if (kind === 'reroute' && r.load <= 1)
+      return { ok:false, why:'Load too low to reroute' };
+    if (kind === 'shed' && r.load <= 1)
+      return { ok:false, why:'Load too low to shed' };
+  }
+  return { ok:true };
+}
+
+/* ---------- resolution ---------- */
+function applyPending(s, p){
+  if (p.kind === 'repair'){
+    const r = get(s, p.target);
+    r.offline = false;
+    r.strain = 50;
+    r.integrity = 70;
+    r.load = 2;
+    r.compromised = false;
+    r.repair = 0;
+    s.log.push({ round:s.round, text:`${p.target} restored to service.` });
+  }
+  if (p.kind === 'energy'){
+    s.res.energy = Math.min(T.energyCap, s.res.energy + p.amount);
+    s.log.push({ round:s.round, text:`Reserve draw matured: +${p.amount} energy.` });
+  }
+}
+
+function checkEnd(s){
+  const st = stability(s);
+  const off = s.relays.filter(r => r.offline).length;
+  const allHostile = s.factions.every(f => f.trust <= T.hostileTrust);
+  if (st <= 0 || off >= T.maxOffline || allHostile){
+    s.over = true;
+    s.result = 'collapse';
+    return;
+  }
+  if (s.round >= s.maxRounds){
+    s.over = true;
+    const victory = st >= T.stabilityFloorForWin
+      && off === 0
+      && s.factions.every(f => f.trust > T.hostileTrust)
+      && deliveredLoad(s) >= T.demand;
+    s.result = victory ? 'victory' : 'complete';
+  }
+}
+
+function countObjectives(s){
+  let count = 0;
+  if (s.streak >= T.streakTarget) count++;
+  if (s.factions.every(f => f.trust >= f.leverageThreshold)) count++;
+  if (!s.everOffline) count++;
+  if (!s.everBelowDemand) count++;
+  return count;
+}
+function scoreOf(s){
+  const st = stability(s);
+  const tr = avgTrust(s);
+  const off = s.relays.filter(r => r.offline).length;
+  const obj = countObjectives(s);
+  return Math.round(st * 10 + tr * 5 + obj * 150 - off * 80);
+}
+
+/* The pure resolver. Snapshot + delta. Order-independent. */
+function step(state, actions, opts = {}){
+  const s = clone(state);
+  if (s.over) return s;
+
+  // 1 — round start
+  for (const p of s.pending) if (p.due <= s.round) applyPending(s, p);
+  s.pending = s.pending.filter(p => p.due > s.round);
+  for (const r of s.relays) if (r.repair > 0) r.repair--;
+
+  // 1b — edge events (applied before deltas, so splash uses new integrity)
+  for (const ev of s.events){
+    if (ev.revealRound === s.round && !opts.silent)
+      s.log.push({ round:s.round, text:`Event: ${ev.text}` });
+    if (ev.round === s.round && ev.type === 'edge'){
+      const e = s.edges.find(x =>
+        (x.a===ev.a && x.b===ev.b) || (x.a===ev.b && x.b===ev.a));
+      if (e) e.integrity = clamp(e.integrity + ev.amount, 0, 100);
+    }
+  }
+
+  // 2 — snapshot deltas from actions
+  const deltas = (actions || []).map(a => actionDelta(s, a));
+  const d = sumDeltas(deltas);
+
+  // 3 — strain events
+  for (const ev of s.events){
+    if (ev.round === s.round && ev.type === 'strain')
+      addTo(d.strain, ev.target, ev.amount);
+  }
+
+  // 4 — apply summed deltas (canonical order)
+  for (const r of [...s.relays].sort(byId)){
+    r.strain    = clamp(r.strain    + (d.strain[r.id]    || 0), 0, 100);
+    r.load      = clamp(r.load      + (d.load[r.id]      || 0), 1, 12);
+    r.integrity = clamp(r.integrity + (d.integrity[r.id] || 0), 0, 100);
+  }
+  for (const f of [...s.factions].sort(byId)){
+    f.trust = clamp(f.trust + (d.trust[f.id] || 0), 0, 100);
+  }
+  for (const k of ['energy','bandwidth','credits']){
+    s.res[k] = clamp(s.res[k] + d.res[k], 0, T[`${k}Cap`]);
+  }
+  for (const [id,until] of Object.entries(d.audit)){
+    const r = get(s, id);
+    r.auditUntil = Math.max(r.auditUntil, until);
+  }
+
+  // 5 — structural action effects (pending, repair counters)
+  for (const a of (actions || [])){
+    if (a.kind === 'reserve')
+      s.pending.push({ due:s.round + 1, kind:'energy', amount:16 });
+    if (a.kind === 'repair'){
+      s.pending.push({ due:s.round + 2, kind:'repair', target:a.target });
+      get(s, a.target).repair = 2;
+    }
+  }
+
+  // 6 — deterministic propagation (simultaneous)
+  const next = {};
+  for (const r of [...s.relays].sort(byId)){
+    if (r.offline){ next[r.id] = 0; continue; }
+    next[r.id] = growth(s, r, s.round);
+  }
+  for (const r of s.relays){
+    if (!r.offline) r.strain = clamp(r.strain + next[r.id], 0, 100);
+  }
+
+  // 7 — transitions with hysteresis
+  for (const r of s.relays){
+    if (r.offline) continue;
+    if (r.strain >= T.offlineAt){
+      r.offline = true; r.compromised = false; r.strain = 100; r.load = 0;
+      if (!opts.silent) s.log.push({ round:s.round, text:`⚠ ${r.id} OFFLINE` });
+    } else if (!r.compromised && r.strain >= T.compromisedAt){
+      r.compromised = true;
+    } else if (r.compromised && r.strain <= T.recoveredAt){
+      r.compromised = false;
+    }
+  }
+
+  // 8 — economy + leverage
+  const lev = leverageTotals(s);
+  s.res.energy    = Math.min(T.energyCap,    s.res.energy    + T.energyRegen    + lev.energy);
+  s.res.bandwidth = Math.min(T.bandwidthCap, s.res.bandwidth + T.bandwidthRegen + lev.bandwidth);
+  s.res.credits   = Math.min(T.creditsCap,   s.res.credits   + T.creditsRegen   + lev.credits);
+
+  // 9 — trust drift
+  for (const f of [...s.factions].sort(byId))
+    f.trust = clamp(f.trust + trustDrift(s, f), 0, 100);
+
+  // 10 — telemetry refresh (quantized + ghosted)
+  for (const r of s.relays) r.reported = report(r);
+
+  // 11 — objectives & end
+  const st = stability(s);
+  s.streak = st >= T.stabilityStreakTarget ? s.streak + 1 : 0;
+  if (s.relays.some(r => r.offline)) s.everOffline = true;
+  if (deliveredLoad(s) < T.demand) s.everBelowDemand = true;
+  if (!opts.silent)
+    s.log.push({ round:s.round, text:`Resolved — stability ${st}%, delivered ${deliveredLoad(s)}.` });
+  checkEnd(s);
+  s.round++;
+  return s;
+}
+
+/* ============================================================
+   STRATEGIES (used by the self-check harness)
+   These are deterministic functions of the state. They read the
+   perceived state (not the true state), so they behave like a
+   player using the same information the UI shows.
+   ============================================================ */
+
+function naiveStrategy(s){
+  const p = perceive(s);
+  const online = p.filter(r => !r.offline).sort((a,b) => b.strain - a.strain);
+  const actions = [];
+  for (const r of online){
+    if (actions.length >= slotsFor(s)) break;
+    if (canCommitDetailed(s, actions, 'stabilize', r.id).ok)
+      actions.push({ kind:'stabilize', target:r.id });
+  }
+  return actions;
+}
+
+function competentStrategy(s){
+  const p = perceive(s);
+  const actions = [];
+
+  // Audit the highest reported strain unaudited relay (once)
+  const unaudited = p.filter(r => !r.offline && !r.audited)
+                     .sort((a,b) => b.strain - a.strain);
+  if (unaudited.length && s.round <= 4){
+    if (canCommitDetailed(s, actions, 'audit', unaudited[0].id).ok)
+      actions.push({ kind:'audit', target:unaudited[0].id });
+  }
+
+  // Hard reset audited compromised relays
+  const auditedComp = p.filter(r => r.audited && !r.offline && r.strain >= T.compromisedAt)
+                       .sort((a,b) => b.strain - a.strain);
+  for (const r of auditedComp){
+    if (canCommitDetailed(s, actions, 'hardReset', r.id).ok)
+      actions.push({ kind:'hardReset', target:r.id });
+  }
+
+  // Stabilize hottest online relays
+  const hot = p.filter(r => !r.offline && r.state !== 'stable')
+               .sort((a,b) => b.strain - a.strain);
+  for (const r of hot){
+    if (canCommitDetailed(s, actions, 'stabilize', r.id).ok)
+      actions.push({ kind:'stabilize', target:r.id });
+  }
+
+  // Reroute off the highest-load relay
+  if (canCommitDetailed(s, actions, 'reroute', null).ok === false){
+    // target-dependent; find a legal one
+  }
+  const loaded = p.filter(r => !r.offline && r.load > 4)
+                  .sort((a,b) => b.load - a.load);
+  for (const r of loaded){
+    if (canCommitDetailed(s, actions, 'reroute', r.id).ok){
+      actions.push({ kind:'reroute', target:r.id });
+      break;
+    }
+  }
+
+  return actions;
+}
+
+function expertStrategy(s){
+  const p = perceive(s);
+  const actions = [];
+
+  // Audit the highest reported strain unaudited relay (once)
+  const unaudited = p.filter(r => !r.offline && !r.audited)
+                     .sort((a,b) => b.strain - a.strain);
+  if (unaudited.length && s.round <= 3){
+    if (canCommitDetailed(s, actions, 'audit', unaudited[0].id).ok)
+      actions.push({ kind:'audit', target:unaudited[0].id });
+  }
+
+  // Hard reset audited compromised relays
+  const auditedComp = p.filter(r => r.audited && !r.offline && r.strain >= T.compromisedAt)
+                       .sort((a,b) => b.strain - a.strain);
+  for (const r of auditedComp){
+    if (canCommitDetailed(s, actions, 'hardReset', r.id).ok)
+      actions.push({ kind:'hardReset', target:r.id });
+  }
+
+  // Negotiate Helios early to cross 70 by round 5
+  const helios = s.factions.find(f => f.id === 'helios');
+  if (helios && helios.trust < 70 && s.round <= 5){
+    if (canCommitDetailed(s, actions, 'negotiate', 'helios').ok)
+      actions.push({ kind:'negotiate', target:'helios' });
+  }
+  // Negotiate Meridian to cross 75 by round 8
+  const meridian = s.factions.find(f => f.id === 'meridian');
+  if (meridian && meridian.trust < 75 && s.round <= 8 && s.round > 4){
+    if (canCommitDetailed(s, actions, 'negotiate', 'meridian').ok)
+      actions.push({ kind:'negotiate', target:'meridian' });
+  }
+
+  // Stabilize hottest online relays
+  const hot = p.filter(r => !r.offline && r.state !== 'stable')
+               .sort((a,b) => b.strain - a.strain);
+  for (const r of hot){
+    if (canCommitDetailed(s, actions, 'stabilize', r.id).ok)
+      actions.push({ kind:'stabilize', target:r.id });
+  }
+
+  // Reroute off highest-load relay
+  const loaded = p.filter(r => !r.offline && r.load > 4)
+                  .sort((a,b) => b.load - a.load);
+  for (const r of loaded){
+    if (canCommitDetailed(s, actions, 'reroute', r.id).ok){
+      actions.push({ kind:'reroute', target:r.id });
+      break;
+    }
+  }
+
+  // Reserve draw late if energy is tight
+  if (s.round >= 9 && s.res.energy < 25){
+    if (canCommitDetailed(s, actions, 'reserve', null).ok)
+      actions.push({ kind:'reserve', target:null });
+  }
+
+  return actions;
+}
+
+/* ============================================================
+   SELF-CHECK HARNESS
+   ============================================================ */
+
+function runBaseline(name, strategyFn){
+  let s = initGame();
+  while (!s.over){
+    const actions = strategyFn(s);
+    s = step(s, actions);
+  }
+  return {
+    name,
+    result: s.result,
+    rounds: s.round - 1,
+    stability: stability(s),
+    trust: avgTrust(s),
+    delivered: deliveredLoad(s),
+    offline: s.relays.filter(r => r.offline).length,
+    objectives: countObjectives(s),
+    score: scoreOf(s),
+    state: s,
+  };
+}
+
+function checkAssertions(r){
+  const a = [];
+  if (r.name === 'Idle'){
+    a.push(r.offline >= 1
+      ? '✅ Idle produces at least one offline relay'
+      : '❌ Idle produced no offline relay');
+    a.push(r.objectives === 0
+      ? '✅ Idle meets 0 objectives'
+      : `❌ Idle met ${r.objectives} objectives`);
+    a.push(r.result !== 'victory'
+      ? '✅ Idle does not win'
+      : '❌ Idle wins');
+  }
+  if (r.name === 'Naive'){
+    a.push(r.result !== 'victory'
+      ? '✅ Naive does not win'
+      : '❌ Naive wins (tuning issue)');
+    a.push(r.objectives <= 1
+      ? `✅ Naive meets ≤1 objective (${r.objectives})`
+      : `❌ Naive met ${r.objectives} objectives`);
+  }
+  if (r.name === 'Competent'){
+    a.push(r.result === 'victory'
+      ? '✅ Competent wins'
+      : `❌ Competent: ${r.result}`);
+    a.push(r.objectives >= 2
+      ? `✅ Competent ≥2 objectives (${r.objectives})`
+      : `❌ Competent ${r.objectives} objectives`);
+  }
+  if (r.name === 'Expert'){
+    a.push(r.result === 'victory'
+      ? '✅ Expert wins'
+      : `❌ Expert: ${r.result}`);
+    a.push(r.objectives >= 3
+      ? `✅ Expert ≥3 objectives (${r.objectives})`
+      : `❌ Expert ${r.objectives} objectives`);
+  }
+  return a;
+}
+
+function runSelfCheck(){
+  const results = [
+    runBaseline('Idle',      () => []),
+    runBaseline('Naive',     naiveStrategy),
+    runBaseline('Competent', competentStrategy),
+    runBaseline('Expert',    expertStrategy),
+  ];
+  for (const r of results) r.assertions = checkAssertions(r);
+  return results;
+}
+
+function showSelfCheck(){
+  const results = runSelfCheck();
+  const modal = document.getElementById('modal');
+  const box = document.getElementById('modalBox');
+  box.innerHTML = `
+    <h1>Self-Check Harness</h1>
+    <p>Four deterministic baselines run against the same scenario and the
+       same resolver used in gameplay. If a baseline fails its assertion,
+       the tuning constants need adjustment.</p>
+    <table class="harness-table">
+      <thead>
+        <tr>
+          <th>Baseline</th><th>Result</th><th>Rounds</th><th>Stability</th>
+          <th>Trust</th><th>Delivered</th><th>Offline</th><th>Obj</th><th>Score</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${results.map(r => `
+          <tr>
+            <td><b>${r.name}</b></td>
+            <td class="${r.result==='victory'?'ok':r.result==='collapse'?'danger':'warn'}">${r.result}</td>
+            <td>${r.rounds}</td>
+            <td>${r.stability}%</td>
+            <td>${r.trust}</td>
+            <td>${r.delivered}</td>
+            <td>${r.offline}</td>
+            <td>${r.objectives}/4</td>
+            <td>${r.score}</td>
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    <h2>Assertions</h2>
+    <ul>${results.map(r =>
+      `<li><b>${r.name}:</b> ${r.assertions.join(' · ')}</li>`).join('')}</ul>
+    <p style="font-size:11px">Deterministic: every baseline produces these
+       exact numbers on every run and every platform.</p>
+    <button class="btn" id="closeModal">CLOSE</button>
+  `;
+  modal.classList.add('on');
+  document.getElementById('closeModal').addEventListener('click', () => {
+    modal.classList.remove('on');
+  });
+}
+
+/* ============================================================
+   UI
+   ============================================================ */
+
+let G = initGame();
+const ui = { sel: null, committed: [] };
+
+const NODE_POS = { A2:'n1', B1:'n2', C4:'n3', D3:'n4', E2:'n5', F6:'n6' };
+
+function committedCost(){
+  const c = { energy:0, bandwidth:0, credits:0 };
+  for (const a of ui.committed){
+    for (const [k,v] of Object.entries(ACTIONS[a.kind].cost || {})) c[k] += v;
+  }
+  return c;
+}
+
+function canCommit(kind, target){
+  return canCommitDetailed(G, ui.committed, kind, target);
+}
+
+/* ---------- renderers ---------- */
+function renderHUD(){
+  const st = stability(G);
+  const risk = cascadeRisk(G);
+  const tr = avgTrust(G);
+  const used = ui.committed.length;
+  const cap = slotsFor(G);
+  const un = unaccounted(G);
+  const dl = deliveredLoad(G);
+  const conf = riskConfidence(G);
+
+  document.getElementById('hud').innerHTML = `
+    <div class="stat">
+      <div class="lbl">Array Stability</div>
+      <div class="val ${st >= T.stabilityFloorForWin ? 'ok' : st >= 30 ? 'warn' : 'danger'}">${st}%</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">Faction Trust</div>
+      <div class="val ${tr >= 55 ? 'ok' : tr >= 30 ? 'warn' : 'danger'}">${tr}</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">Cascade Risk · ${T.riskHorizon}r · ${conf}% conf</div>
+      <div class="val ${risk >= 60 ? 'danger' : risk >= 30 ? 'warn' : 'ok'}">${risk}%</div>
+    </div>
+    <div class="resbar" style="grid-column:1/-1">
+      <span class="chip">⚡ Energy <b>${G.res.energy}</b></span>
+      <span class="chip">📶 Bandwidth <b>${G.res.bandwidth}</b></span>
+      <span class="chip">💠 Credits <b>${G.res.credits}</b></span>
+      <span class="chip">🎯 Slots <b>${used}/${cap}</b></span>
+      <span class="chip">📡 Round <b>${G.round}/${G.maxRounds}</b></span>
+      <span class="chip ${dl >= T.demand ? 'good' : 'low'}">🔌 Delivered <b>${dl}/${T.demand}</b></span>
+      ${un > 0 ? `<span class="chip low">⚠ Unaccounted <b>${un} GW</b></span>` : ''}
+    </div>
+  `;
+}
+
+function renderBoard(){
+  const p = perceive(G);
+  const orbit = document.getElementById('orbit');
+  const selecting = ui.sel && ACTIONS[ui.sel].targetType === 'relay';
+  const requiresOffline = ui.sel && ACTIONS[ui.sel].requiresOffline;
+
+  orbit.innerHTML = `<div class="core-node"></div>` + p.map(pr => {
+    const cls = NODE_POS[pr.id];
+    const relay = get(G, pr.id);
+    const targetable = selecting && (requiresOffline ? pr.offline : !pr.offline);
+    const width = pr.offline ? 100 : pr.strain;
+    const repairing = relay.repair > 0;
+    return `
+      <div class="node ${cls} ${pr.state} ${targetable ? 'targetable' : ''} ${pr.audited ? 'audited' : ''} ${pr.ghosted ? 'ghost' : ''} ${repairing ? 'repairing' : ''}"
+           data-id="${pr.id}"
+           title="${pr.audited ? 'Audited — true value' : 'Telemetry (quantized)'}">
+        <div class="nid">${pr.id}</div>
+        <div class="npct">${pr.strain}%</div>
+        <div class="nst">${pr.state}</div>
+        <div class="nload">load ${pr.load}</div>
+        <div class="bar"><i style="width:${width}%"></i></div>
+      </div>`;
+  }).join('');
+}
+
+function renderPhase(){
+  let active = 'Forecast';
+  if (G.over) active = 'Debrief';
+  else if (ui.committed.length > 0) active = 'Resolve';
+  else if (ui.sel) active = 'Commit';
+  const phases = ['Forecast','Commit','Resolve','Debrief'];
+  document.getElementById('phase').innerHTML = phases.map(p =>
+    `<div class="${p === active ? 'active' : ''}">${p}</div>`).join('');
+}
+
+function renderLeft(){
+  const p = perceive(G);
+  const selectingFaction = ui.sel && ACTIONS[ui.sel].targetType === 'faction';
+  const feed = G.log.slice(-8).reverse().map(l =>
+    `<div><span class="r">R${l.round}</span> ${l.text}</div>`).join('');
+
+  const objectives = [
+    { label:`Stability ≥ ${T.stabilityStreakTarget}% for ${T.streakTarget} rounds (streak ${G.streak})`,
+      ok: G.streak >= T.streakTarget },
+    { label:`All factions at leverage threshold`,
+      ok: G.factions.every(f => f.trust >= f.leverageThreshold) },
+    { label:`Never went offline`, ok: !G.everOffline },
+    { label:`Delivered load never below ${T.demand}`, ok: !G.everBelowDemand },
+  ];
+
+  document.getElementById('left').innerHTML = `
+    <h1>Parallax Protocol</h1>
+    <p>Stabilize the orbital array. Telemetry is quantized and may be ghosted —
+       cross-check it against the grid audit.</p>
+
+    <h2>Mission Feed</h2>
+    <div class="feed">${feed || '<div>Awaiting first resolution…</div>'}</div>
+
+    <h2>Faction Trust</h2>
+    ${G.factions.map(f => `
+      <div class="faction ${selectingFaction ? 'targetable' : ''}" data-fid="${f.id}">
+        <span class="fname">${f.name}</span>
+        <span class="fbar">
+          <i class="${f.trust < 30 ? 'low' : ''}" style="width:${f.trust}%"></i>
+          <span class="flev" style="left:${f.leverageThreshold}%"></span>
+        </span>
+        <span class="fval">${f.trust}</span>
+      </div>`).join('')}
+
+    <h2>Objectives</h2>
+    <ul>${objectives.map(o => `<li>${o.ok ? '✅' : '⬜'} ${o.label}</li>`).join('')}</ul>
+
+    <h2>Grid Audit</h2>
+    <p>${unaccounted(G) > 0
+      ? `⚠ <b style="color:var(--warn)">${unaccounted(G)} GW</b> unaccounted. At least one relay is misreporting.`
+      : `✓ Grid balances. Telemetry load figures are internally consistent.`}</p>
+
+    <h2>Relay States</h2>
+    <ul style="font-size:11px">
+      <li><span class="ok">Stable</span> — strain &lt; ${T.degradingAt}</li>
+      <li><span class="warn">Degrading</span> — strain ${T.degradingAt}–${T.compromisedAt-1}</li>
+      <li><span class="danger">Compromised</span> — strain ≥ ${T.compromisedAt} (reports ≤ ${T.ghostCap})</li>
+      <li><span style="color:#5a6b85">Offline</span> — strain ≥ ${T.offlineAt}</li>
+    </ul>
+
+    <button class="btn ghost" id="selfCheckBtn" style="width:100%;margin-top:14px">RUN SELF-CHECK</button>
+    <button class="btn ghost" id="resetBtn" style="width:100%;margin-top:6px">RESTART SCENARIO</button>
+  `;
+}
+
+function renderRight(){
+  const cc = committedCost();
+  const cap = slotsFor(G);
+  const selDef = ui.sel ? ACTIONS[ui.sel] : null;
+
+  const cards = Object.entries(ACTIONS).map(([kind, def]) => {
+    const costStr = Object.entries(def.cost || {}).map(([k,v]) => `${v} ${k}`).join(' · ') || 'free';
+    const afford = Object.entries(def.cost || {}).every(([k,v]) => (G.res[k] || 0) - (cc[k] || 0) >= v);
+    const dis = !afford || ui.committed.length >= cap;
+    return `
+      <div class="card ${ui.sel === kind ? 'sel' : ''} ${dis ? 'dis' : ''}" data-kind="${kind}">
+        <strong>${def.name}</strong>
+        <p>${def.desc}</p>
+        <div class="cost">${costStr}</div>
+      </div>`;
+  }).join('');
+
+  const committedHtml = ui.committed.length
+    ? ui.committed.map((a,i) => `
+        <div class="commit-row">
+          <span>${ACTIONS[a.kind].name}${a.target ? ' → ' + a.target : ''}</span>
+          <b data-remove="${i}">✕</b>
+        </div>`).join('')
+    : `<p style="font-size:10.5px">No actions committed. Select a card, then a target.</p>`;
+
+  let projHtml = '';
+  if (ui.committed.length){
+    const before = G;
+    const after  = step(believed(G), ui.committed, { silent:true });
+    const stBefore = stability(before);
+    const stAfter  = stability(after);
+    const riskBefore = cascadeRisk(before);
+    const riskAfter  = cascadeRisk(after);
+    const conf = riskConfidence(before);
+    const un = unaccounted(before);
+    projHtml = `
+      <div class="proj">
+        <h2 style="margin-top:0">Operator Projection</h2>
+        <div class="row"><span>Stability</span><span>${stBefore}% → <b>${stAfter}%</b></span></div>
+        <div class="row"><span>Cascade Risk</span><span>${riskBefore}% → <b>${riskAfter}%</b></span></div>
+        <div class="row"><span>Confidence</span><span>${conf}%</span></div>
+        ${un > 0 ? `<div class="warnbox">⚠ Projection is computed from telemetry, not truth.
+          ${un} GW unaccounted — this forecast may be optimistic.</div>` : ''}
+      </div>`;
+  }
+
+  document.getElementById('right').innerHTML = `
+    <h2 style="margin-top:0">Action Commit (${ui.committed.length}/${cap})</h2>
+    ${cards}
+    ${selDef ? `<p style="font-size:10.5px;color:var(--accent)">
+        ▸ ${selDef.targetType === 'relay' ? 'Select a relay on the board.'
+           : selDef.targetType === 'faction' ? 'Select a faction on the left.'
+           : 'This action needs no target — press Commit.'}
+      </p>` : ''}
+    ${committedHtml}
+    <button class="btn" id="resolveBtn" ${ui.committed.length ? '' : 'disabled'}>
+      ${ui.committed.length ? 'RESOLVE ROUND' : 'SELECT ACTIONS'}
+    </button>
+    ${ui.sel && ACTIONS[ui.sel].targetType === 'self'
+      ? `<button class="btn ghost" id="selfCommit">Commit ${ACTIONS[ui.sel].name}</button>` : ''}
+    ${projHtml}
+  `;
+}
+
+function render(){
+  if (G.over) { showDebrief(); }
+  renderHUD(); renderBoard(); renderPhase(); renderLeft(); renderRight();
+  bind();
+}
+
+/* ---------- interaction ---------- */
+function bind(){
+  document.querySelectorAll('#right .card').forEach(el => {
+    el.addEventListener('click', () => {
+      if (el.classList.contains('dis')) return;
+      const kind = el.dataset.kind;
+      ui.sel = (ui.sel === kind) ? null : kind;
+      render();
+    });
+  });
+
+  document.querySelectorAll('#orbit .node').forEach(el => {
+    el.addEventListener('click', () => {
+      if (!ui.sel || ACTIONS[ui.sel].targetType !== 'relay') return;
+      const res = canCommit(ui.sel, el.dataset.id);
+      if (!res.ok) return flash(res.why);
+      ui.committed.push({ kind: ui.sel, target: el.dataset.id });
+      ui.sel = null;
+      render();
+    });
+  });
+
+  document.querySelectorAll('#left .faction.targetable').forEach(el => {
+    el.addEventListener('click', () => {
+      const res = canCommit(ui.sel, el.dataset.fid);
+      if (!res.ok) return flash(res.why);
+      ui.committed.push({ kind: ui.sel, target: el.dataset.fid });
+      ui.sel = null;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-remove]').forEach(el => {
+    el.addEventListener('click', () => {
+      ui.committed.splice(Number(el.dataset.remove), 1);
+      render();
+    });
+  });
+
+  const rb = document.getElementById('resolveBtn');
+  if (rb) rb.addEventListener('click', () => {
+    const before = G;
+    const projected = step(believed(before), ui.committed, { silent:true });
+    const after = step(before, ui.committed);
+    after.projectionHistory.push({
+      round: after.round - 1,
+      projected: stability(projected),
+      actual: stability(after),
+      error: Math.abs(stability(projected) - stability(after)),
+    });
+    G = after;
+    ui.committed = []; ui.sel = null;
+    render();
+  });
+
+  const sb = document.getElementById('selfCommit');
+  if (sb) sb.addEventListener('click', () => {
+    const res = canCommit(ui.sel, null);
+    if (!res.ok) return flash(res.why);
+    ui.committed.push({ kind: ui.sel, target: null });
+    ui.sel = null;
+    render();
+  });
+
+  const scb = document.getElementById('selfCheckBtn');
+  if (scb) scb.addEventListener('click', showSelfCheck);
+
+  const rbtn = document.getElementById('resetBtn');
+  if (rbtn) rbtn.addEventListener('click', () => {
+    G = initGame(); ui.sel = null; ui.committed = [];
+    document.getElementById('modal').classList.remove('on');
+    render();
+  });
+
+  // tooltip
+  const orbit = document.getElementById('orbit');
+  if (orbit) {
+    orbit.addEventListener('mousemove', e => {
+      const node = e.target.closest('.node');
+      const tt = document.getElementById('tooltip');
+      if (node) {
+        tt.innerHTML = relayTooltip(node.dataset.id);
+        tt.style.left = Math.min(e.clientX + 16, window.innerWidth - 320) + 'px';
+        tt.style.top  = Math.min(e.clientY + 16, window.innerHeight - 300) + 'px';
+        tt.classList.add('on');
+      } else {
+        tt.classList.remove('on');
+      }
+    });
+    orbit.addEventListener('mouseleave', () => {
+      document.getElementById('tooltip').classList.remove('on');
+    });
+  }
+}
+
+function flash(msg){
+  const n = document.createElement('div');
+  n.textContent = msg;
+  n.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);' +
+    'background:#7a3340;color:#ffd7dc;padding:8px 16px;border-radius:999px;font-size:12px;z-index:200';
+  document.body.appendChild(n);
+  setTimeout(() => n.remove(), 1600);
+}
+
+/* ---------- tooltip: delta breakdown ---------- */
+function relayTooltip(relayId){
+  const relay = get(G, relayId);
+  const p = perceive(G).find(x => x.id === relayId);
+  const g = perceivedGrowth(G, relayId);
+  const committed = ui.committed.filter(a => a.target === relayId);
+
+  let html = `<div class="tt-title">${relayId} — ${p.state}</div>`;
+  html += `<div class="tt-row"><span>Reported strain</span><span>${p.strain}%</span></div>`;
+  html += `<div class="tt-row"><span>Reported load</span><span>${p.load}</span></div>`;
+  html += `<div class="tt-row"><span>Integrity</span><span>${relay.integrity}</span></div>`;
+  if (relay.repair > 0)
+    html += `<div class="tt-row"><span>Repair in progress</span><span>${relay.repair} r</span></div>`;
+  if (p.audited) html += `<div class="tt-row tt-audit">Audited — true values shown</div>`;
+  if (p.ghosted) html += `<div class="tt-row tt-ghost">Telemetry may be ghosted</div>`;
+  if (p.offline) html += `<div class="tt-row tt-ghost">Offline — load lost</div>`;
+
+  if (g){
+    html += `<div class="tt-sep"></div>`;
+    html += `<div class="tt-title">Projected growth (believed)</div>`;
+    html += `<div class="tt-row"><span>Base (round ${G.round})</span><span>+${g.base}</span></div>`;
+    html += `<div class="tt-row"><span>Neighbour pressure</span><span>+${g.pressure}</span></div>`;
+    html += `<div class="tt-row"><span>Load (${p.load})</span><span>+${g.load}</span></div>`;
+    if (g.compromised) html += `<div class="tt-row"><span>Compromised</span><span>+${g.compromised}</span></div>`;
+    if (g.damage) html += `<div class="tt-row"><span>Hardware damage</span><span>+${g.damage}</span></div>`;
+    html += `<div class="tt-row tt-total"><span>Growth total</span><span>+${g.total}</span></div>`;
+  }
+
+  if (committed.length){
+    html += `<div class="tt-sep"></div>`;
+    html += `<div class="tt-title">Committed actions</div>`;
+    for (const a of committed){
+      const d = actionDelta(G, a);
+      const sDelta = d.strain[relayId] || 0;
+      const iDelta = d.integrity[relayId] || 0;
+      const lDelta = d.load[relayId] || 0;
+      let parts = [];
+      if (sDelta) parts.push(`${sDelta >= 0 ? '+' : ''}${sDelta} strain`);
+      if (iDelta) parts.push(`${iDelta >= 0 ? '+' : ''}${iDelta} integrity`);
+      if (lDelta) parts.push(`${lDelta >= 0 ? '+' : ''}${lDelta} load`);
+      html += `<div class="tt-row"><span>${ACTIONS[a.kind].name}</span><span>${parts.join(', ') || '—'}</span></div>`;
+    }
+  }
+
+  if (g && !p.offline){
+    const committedStrain = committed.reduce((sum, a) =>
+      sum + (actionDelta(G, a).strain[relayId] || 0), 0);
+    const projected = Math.max(0, Math.min(100, p.strain + g.total + committedStrain));
+    html += `<div class="tt-sep"></div>`;
+    html += `<div class="tt-row tt-total"><span>Projected next</span><span>${projected}%</span></div>`;
+  }
+
+  return html;
+}
+
+/* ---------- debrief ---------- */
+function showDebrief(){
+  const modal = document.getElementById('modal');
+  const box = document.getElementById('modalBox');
+  const st = stability(G);
+  const off = G.relays.filter(r => r.offline).length;
+  const dl = deliveredLoad(G);
+  const ghosts = G.relays.filter(r => r.compromised && r.reported.strain <= T.ghostCap);
+
+  const objectives = [
+    { label:`Held stability ≥ ${T.stabilityStreakTarget}% for ${T.streakTarget} rounds`,
+      ok: G.streak >= T.streakTarget },
+    { label:`All factions at leverage threshold`,
+      ok: G.factions.every(f => f.trust >= f.leverageThreshold) },
+    { label:`Never went offline`, ok: !G.everOffline },
+    { label:`Delivered load never below ${T.demand}`, ok: !G.everBelowDemand },
+  ];
+  const met = objectives.filter(o => o.ok).length;
+
+  const history = G.projectionHistory.slice().sort((a,b) => b.error - a.error).slice(0, 5);
+
+  box.innerHTML = `
+    <h1>${G.result === 'collapse' ? 'Array Collapse' : G.result === 'victory' ? 'Mission Complete' : 'Mission Debrief'}</h1>
+    <p>Round ${G.round - 1} of ${G.maxRounds} · Final stability <b>${st}%</b> ·
+       Avg trust <b>${avgTrust(G)}</b> · Offline <b>${off}</b> ·
+       Delivered <b>${dl}/${T.demand}</b></p>
+
+    <h2>Objectives</h2>
+    <ul>${objectives.map(o => `<li>${o.ok ? '✅' : '❌'} ${o.label}</li>`).join('')}</ul>
+
+    <h2>What telemetry hid</h2>
+    <p>${ghosts.length
+      ? `These relays were compromised but reporting within the ghost clamp (≤${T.ghostCap}%):
+         <b>${ghosts.map(r => `${r.id} (true ${Math.round(r.strain)}%)`).join(', ')}</b>.
+         A Signal Audit before committing would have exposed them.`
+      : 'No relay successfully ghosted its true state at the end of the run.'}</p>
+
+    ${history.length ? `
+      <h2>Projection accuracy</h2>
+      <p style="font-size:11px">Rounds with the largest gap between believed-state projection and true outcome:</p>
+      <table class="harness-table">
+        <thead><tr><th>Round</th><th>Projected</th><th>Actual</th><th>Error</th></tr></thead>
+        <tbody>
+          ${history.map(h => `
+            <tr>
+              <td>${h.round}</td>
+              <td>${h.projected}%</td>
+              <td>${h.actual}%</td>
+              <td class="${h.error >= 10 ? 'danger' : h.error >= 5 ? 'warn' : 'ok'}">${h.error}%</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+      <p style="font-size:10.5px;color:var(--muted)">Large errors are caused by ghosted
+         telemetry. An audit before committing would have narrowed the gap.</p>
+    ` : ''}
+
+    <h2>Score</h2>
+    <p style="font-size:22px;color:var(--accent);font-weight:700">${scoreOf(G)}</p>
+    <p style="font-size:11px">Deterministic: this exact action sequence always produces this exact score.</p>
+    <button class="btn" id="restartBtn">RESTART SCENARIO</button>
+  `;
+  modal.classList.add('on');
+  document.getElementById('restartBtn').addEventListener('click', () => {
+    modal.classList.remove('on');
+    G = initGame(); ui.sel = null; ui.committed = [];
+    render();
+  });
+}
+
+/* ---------- boot ---------- */
+render();
+</script>
+</body>
+</html>

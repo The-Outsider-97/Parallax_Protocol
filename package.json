@@ -1,0 +1,13 @@
+{
+  "name": "parallax-protocol-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
+    "test": "npm run build && node --test tests_ts/logic_test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3"
+  }
+}

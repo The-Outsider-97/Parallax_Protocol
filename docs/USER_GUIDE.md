@@ -115,3 +115,27 @@ scrolling. Browser acceptance and human playtesting must pass before
 claiming graphical playability is certified. The shipped scenario remains
 provisional until the qualification gate and balance review produce evidence.
 See [API.md](API.md), [ENGINE.md](ENGINE.md) and [EVALUATION.md](EVALUATION.md).
+
+## Parallel Operations
+
+Open the Parallel Operations link from Solo Operations. Choose a scenario and
+mode. Critical Surge is fixed practice; Contested Command generates a private
+seed with changed initial conditions and event timing. Both participants receive
+identical frozen scenarios. PvN requires no SLAI agent runtime; PvS, NvS and SvS
+require explicit `--slai-checkout` and `--slai-python` at server launch. A configured
+path is not proof the agents can load; unavailable dependencies fail explicitly.
+
+For a human round, inspect your telemetry, select a legal operation, add it to
+the draft and optionally forecast. Select **Commit and resolve parallel round**
+when ready. The host validates both action batches and advances both missions
+atomically. The opponent remains sealed. If your mission terminates earlier,
+advance the remaining sealed autonomous rounds until comparison is available.
+AI-only modes also use the advance button. Saved pairs appear in the competition
+list; browser refresh restores the selected pair. If a response is lost, retry
+the exact stored command; do not create another action batch while uncertain.
+Canceling a match does not disclose either private replay or declare a winner.
+
+When both terminate, the client displays the authoritative winner, both terminal
+outcomes, stability, service, objectives, ranking, seed and separate verified
+replay downloads. The UI is local; it does not create remote browser join codes.
+Human playability and full real-agent acceptance remain release gates.

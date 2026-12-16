@@ -191,3 +191,29 @@ python -m tests.controller_slai --slai-checkout /path/to/clean/SLAI --slai-pytho
 ```
 
 The evidence directory is private: it contains real replay bytes, agent traces, timings and diagnostics. The explicit real acceptance suite verifies complete missions, worker termination, POSIX worker suspension/deadline failure and observation-equivalence; Windows transport deadline tests remain separate. The benchmark reports paired ranking comparisons against the naive, reference and shared forecast-only policies. Stronger performance than forecast-only is an independent optional gate (`services.controller_evaluation --require-improvement`), not inferred from agent calls. See VERIFICATION.md for results actually executed. No training, competitive UI or remote multiplayer is part of this gate.
+
+## Competitive and generated-scenario acceptance
+
+The competitive generator uses a separate domain `pp-competitive-seed-1` and
+private 128-bit seeds. Existing held-out benchmark identities and perturbations
+remain in `pp-holdout-1`; competitive variants also vary event disclosure/execution
+rounds. Generated matches are symmetric but not guaranteed solvable or balanced.
+Do not treat random matches as independent training evidence or train on the
+three predeclared holdouts. Learning remains gated on a separately versioned
+training corpus, provenance and measured superiority over the frozen untrained
+controller. There is no trained checkpoint in this implementation.
+
+```sh
+python -m unittest tests.test_competition tests.test_application -v
+npm test
+python -m tests.browser_competition
+python -m tests.competition_slai --slai-checkout PATH --slai-python PATH
+python -m tests.browser_competition --slai-checkout PATH --slai-python PATH
+```
+
+The ordinary competition tests use the real deterministic NPC as both the
+human test policy and opponent to assert an exact tie and byte-identical
+replays, plus storage recovery, sealed disclosures and conflict handling. The
+explicit SLAI gate runs PvS/NvS/SvS with actual agent calls and verified replays.
+No test doubles count as successful agent execution. Browser acceptance drops
+a real successful mutation response and retries the exact receipt after reload.
