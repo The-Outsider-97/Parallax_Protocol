@@ -425,12 +425,41 @@ def summarize(runs: tuple[Evaluation, ...]) -> dict:
     }
 
 
+def qualification(runs: tuple[Evaluation, ...], *, repeat: int) -> dict:
+    """Conservative release evidence gate, not a proof of general balance.
+
+    The CLI calls this only after byte-identical repeat checks on every run.
+    Failure means the tested portfolio did not meet the declared gate.
+    """
+    summary = summarize(runs)
+    required = {name for name, _ in POLICIES + STRESS_POLICIES}
+    complete = {r.policy_id for r in runs} == required
+    reference = {name for name, _ in POLICIES if name != "idle"}
+    stress = {name for name, _ in STRESS_POLICIES}
+    victorious = set(summary["victorious_policies"])
+    checks = {
+        "complete_policy_portfolio": complete,
+        "repeated_replay_evidence": repeat >= 2,
+        "observation_only_reference_victory": bool(victorious & reference),
+        "idle_does_not_win": "idle" not in victorious,
+        "no_single_mechanic_stress_victory": not bool(victorious & stress),
+    }
+    return {
+        "status": "pass" if all(checks.values()) else "fail",
+        "checks": checks,
+        "winning_reference_policies": sorted(victorious & reference),
+        "stress_victories_requiring_review": sorted(victorious & stress),
+        "scope": "Portfolio-specific gate only; not optimality, human fairness or security certification.",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", default="kappa-01")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--policy", choices=("all", *(name for name, _ in POLICIES + STRESS_POLICIES)), default="all")
     parser.add_argument("--stress", action="store_true", help="Include three single-mechanic abuse diagnostics with all reference policies")
+    parser.add_argument("--qualify", action="store_true", help="Require repeated full-portfolio evidence and a reference victory; exit 2 if gate fails")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--profile", action="store_true", help="Collect wall-clock stage durations")
     parser.add_argument("--storage", action="store_true", help="Also profile real SQLite application/restart")
@@ -439,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 20:
         parser.error("--repeat must be 1–20")
+    if args.qualify and (args.policy != "all" or args.repeat < 2):
+        parser.error("--qualify requires --policy all and at least two repeats")
+    if args.qualify:
+        args.stress = True
     if args.memory and not args.profile:
         parser.error("--memory requires --profile")
     if args.output is not None and args.output.exists():
@@ -474,6 +507,8 @@ def main(argv: list[str] | None = None) -> int:
               "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
               "runs": entries, "summary": summarize(tuple(results))}
+    if args.qualify:
+        report["qualification"] = qualification(tuple(results), repeat=args.repeat)
     if args.profile or args.storage:
         report["measurement_environment"] = {
             "python": platform.python_version(), "system": platform.system(),
@@ -493,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.output / (name + ".replay.json")).write_bytes(raw)
         (args.output / "report.json").write_text(output + "\n", encoding="utf-8")
     print(output)
-    return 0
+    return 2 if args.qualify and report["qualification"]["status"] != "pass" else 0
 
 
 if __name__ == "__main__":
