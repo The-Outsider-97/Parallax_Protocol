@@ -35,6 +35,20 @@ class WorkerTransportTests(unittest.TestCase):
         with self.assertRaises(OSError):
             worker.exchange(None, 1)
 
+    def test_maximum_frame_and_following_exchange(self):
+        limit = 128 * 1024
+        worker = self.child("import sys\nfor line in sys.stdin.buffer:\n"
+                            " sys.stdout.buffer.write(line); sys.stdout.buffer.flush()\n", limit=limit)
+        frame = b"x" * (limit - 1) + b"\n"
+        self.assertEqual(worker.exchange(frame, 3), frame)
+        self.assertEqual(worker.exchange(b"next\n", 3), b"next\n")
+
+    def test_unsolicited_concatenated_frames_rejected(self):
+        worker = self.child("import os; os.write(1, b'first\\nsecond\\n')")
+        with self.assertRaises(ValueError):
+            worker.exchange(None, 3)
+        self.assertIsNotNone(worker.process.poll())
+
     def test_timeout_reaps_hung_child(self):
         worker = self.child("import time; print('ready', flush=True); time.sleep(60)")
         self.assertEqual(worker.exchange(None, 3), b"ready\n")

@@ -264,3 +264,13 @@ balanced scenario. Its naive failure follows from the trust update rules; victor
 by a more capable policy, the retained tutorial browser outcome, crash recovery,
 and observed forecast coverage must still be measured. Human playtesting on Windows
 and full runtime verification remain open. No SLAI controller work is included.
+
+## Stage 3 — controller transport execution (2026-12-16)
+
+Base: `14f238a356127adbd94688510a788c08ac48f32e1bd69d64e47b0569dc4b8b34`. Six Parallax source/test blobs were independently matched by SHA-256 Git object identity; shared SLAI errors and validation were matched by SHA-1 against `c0205ede00679b7b19180d26098ee0f8b27a8b7e`. Python 3.13 Linux execution of the actual protocol and real OS subprocess transport suites: **13/13 passed** (5.683 s). After bounded chunk-read hardening and two new real subprocess regressions: **15/15 passed** (7.184 s). The new tests cover a maximum-size 128 KiB frame followed by a second request, and rejection of concatenated unsolicited frames. Timing samples include process startup and are not an agent latency or speedup claim. The child processes in these transport tests are explicit fault fixtures, not SLAI agents.
+
+Exact locally tested Git blob identities after the fix:
+- `controllers/transport.py`: `eaa3118ae25e033d7801f0c40d633aea09d2de12de64a5380f7c794861879131`
+- `tests/test_controller_transport.py`: `f2c7958476dca6f60b05f154017af4cd5dbc5adcf4188adb0bfb23bb6a749bab`
+
+Full checkout retrieval remains blocked by DNS and archive access in this runtime. Neither actual Reasoning/Planning execution nor the full scenario benchmark has been run here; the transport test pass is not Stage 3 qualification. Python 3.11/3.12 and Windows execution remain separate gates.
