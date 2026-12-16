@@ -634,7 +634,7 @@ SvS provides comparative training and self-play data; NvS measures performance a
 
 ## 15. Technical architecture
 
-This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is implemented for headless missions; the client, API and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
+This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is exposed through the local operator API. The legacy prototype, TypeScript gameplay client and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
 
 ```text
 Parallax_Protocol/
@@ -704,7 +704,7 @@ The reference implementation for these utilities is the maintained SLAI branch *
 | `utils/config_loader.py` | Default YAML path and agent-compatible facade | `src.utils.configuration.ConfigBinding`, `bind_config`, `logs.logger.get_logger` |
 | `utils/model_loader.py` | Versioned local manifest, exact artifact selection, size/digest checks, immutable verified bytes | Parallax helper and error modules; standard library |
 
-Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. No installed API backend or live SLAI controller is claimed.
+Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. The local API backend is implemented; no live SLAI controller is claimed.
 
 ### 15.2 Configuration contract
 

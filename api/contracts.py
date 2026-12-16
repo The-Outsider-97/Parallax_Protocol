@@ -10,10 +10,10 @@ import re
 from typing import Any
 
 from applications.tools.server import Request
-from applications.tools.validation import integer, record_id, text
+from applications.tools.validation import integer, text
 
 from utils.pp_errors import APIRequestError
-from utils.pp_helpers import decode_canonical_object, is_sha256_digest, require_object_fields
+from utils.pp_helpers import decode_canonical_object, is_sha256_digest, require_object_fields, strict_record_id
 
 MAX_API_BODY = 64 * 1024
 MAX_BATCH_ACTIONS = 12
@@ -28,14 +28,6 @@ _SCENARIO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _QUERY_INT = re.compile(r"[0-9]{1,10}\Z")
 
 
-def opaque_id(value: Any, label: str) -> str:
-    """Use SLAI record identifiers; additionally reject trailing newline aliases."""
-    result = record_id(value, label)
-    if len(result) != 32:
-        raise APIRequestError(f"{label} is not a valid identifier.")
-    return result
-
-
 def scenario_id(value: Any) -> str:
     result = text(value, "scenario_id", 64)
     if result != value or not _SCENARIO_ID.fullmatch(result):
@@ -44,11 +36,11 @@ def scenario_id(value: Any) -> str:
 
 
 def request_id(body: dict[str, Any]) -> str:
-    return opaque_id(body["request_id"], "request_id")
+    return strict_record_id(body["request_id"], "request_id")
 
 
 def match_id(request: Request) -> str:
-    return opaque_id(request.params.get("match_id"), "match_id")
+    return strict_record_id(request.params.get("match_id"), "match_id")
 
 
 def revision(body: dict[str, Any]) -> int:

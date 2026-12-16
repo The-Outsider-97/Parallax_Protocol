@@ -13,18 +13,18 @@ from typing import Any, Callable
 
 from applications.tools.database import Database, Migration
 from applications.tools.errors import BadRequest
-from applications.tools.validation import new_id, record_id, utc_now
+from applications.tools.validation import new_id, utc_now
 
 from core.state import Action, Scenario, to_primitive
 from services.match import MissionSession, MissionView, SessionCheckpoint
 from services.replay import MAX_REPLAY_BYTES
 from utils.pp_errors import (
-    CheckpointIntegrityError, IdempotencyConflictError, MatchStateError,
+    APIRequestError, CheckpointIntegrityError, IdempotencyConflictError, MatchStateError,
     ApplicationStartupError, MissionCapacityError, MissionNotFoundError, PPError,
 )
 from utils.pp_helpers import (
     canonical_json_bytes, canonical_sha256, decode_canonical_object,
-    is_sha256_digest, require_object_fields,
+    is_sha256_digest, require_object_fields, strict_record_id,
 )
 
 PARTICIPANT = "local-operator"
@@ -91,6 +91,7 @@ def _columns(session: MissionSession) -> tuple[MissionView, bytes, bytes | None,
 def _restore(row: dict[str, Any]) -> MissionSession:
     """Check integrity before reconstructing a real engine session."""
     try:
+        strict_record_id(row["id"], "match_id")
         replay, pending = row["replay"], row["pending"]
         if (type(replay) is not bytes or not 0 < len(replay) <= MAX_REPLAY_BYTES
                 or (pending is not None and (type(pending) is not bytes or len(pending) > MAX_PENDING_BYTES))
@@ -116,7 +117,7 @@ def _restore(row: dict[str, Any]) -> MissionSession:
         return session
     except CheckpointIntegrityError:
         raise
-    except (PPError, ValueError, TypeError, KeyError) as exc:
+    except (BadRequest, PPError, ValueError, TypeError, KeyError) as exc:
         raise CheckpointIntegrityError("Stored mission could not be verified.") from exc
 
 
@@ -150,9 +151,7 @@ class MissionStore:
                 raise CheckpointIntegrityError("Stored command receipt digest is invalid.")
             result = MutationReceipt(**document)
             for value in (result.request_id, result.match_id):
-                if type(value) is not str or len(value) != 32:
-                    raise ValueError("Invalid stored identifier.")
-                record_id(value)
+                strict_record_id(value)
             if (result.request_id != request_id or type(result.revision) is not int
                     or not 0 <= result.revision <= 600
                     or result.operation not in ("create", "commit", "resolve", "advance", "delete")
@@ -197,6 +196,7 @@ class MissionStore:
             return {"missions": missions, "receipts": receipts}
 
     def _row(self, match_id: str) -> dict[str, Any]:
+        strict_record_id(match_id, "match_id")
         row = self._db.row("SELECT * FROM missions WHERE id = ?", (match_id,))
         if row is None:
             raise MissionNotFoundError("Mission not found.")
@@ -220,6 +220,7 @@ class MissionStore:
 
     def _decide(self, request_id: str, operation: str, payload: dict[str, Any],
                 apply: Callable[[], MutationReceipt]) -> MutationReceipt:
+        strict_record_id(request_id, "request_id")
         fingerprint = canonical_sha256({"operation": operation, "payload": payload})
         with self._db.transaction():
             previous = self._db.row(
@@ -261,8 +262,16 @@ class MissionStore:
     def mutate(self, match_id: str, request_id: str, operation: str,
                revision: int, *, token: str | None = None,
                actions: list[dict[str, Any]] | None = None) -> MutationReceipt:
+        strict_record_id(match_id, "match_id")
         if operation not in ("commit", "resolve", "advance", "delete"):
-            raise ValueError("Unsupported internal mission mutation.")
+            raise APIRequestError("Unsupported mission mutation.")
+        if type(revision) is not int or not 0 <= revision <= 600:
+            raise APIRequestError("Invalid mission revision.")
+        if operation == "commit":
+            if not is_sha256_digest(token) or type(actions) is not list:
+                raise APIRequestError("Commit requires an observation token and action array.")
+        elif token is not None or actions is not None:
+            raise APIRequestError("This operation does not accept a token or actions.")
         def apply() -> MutationReceipt:
             session = self.session(match_id)
             if operation == "commit":

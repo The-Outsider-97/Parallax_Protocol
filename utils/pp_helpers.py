@@ -12,6 +12,9 @@ import math
 import re
 from typing import Any
 
+from applications.tools.validation import record_id
+from applications.tools.errors import BadRequest
+
 from .pp_errors import CanonicalEncodingError, StateInvariantError
 
 MAX_SAFE_INTEGER = (1 << 53) - 1
@@ -143,6 +146,18 @@ def decode_json(data: bytes) -> Any:
     )
 
 
+def strict_record_id(value: Any, label: str = "id") -> str:
+    """Shared SLAI opaque ID, tightened to exactly 32 characters.
+
+    Used by both the HTTP and persistence boundaries. The shared validator
+    owns identifier syntax; the explicit length prevents end-anchor aliases.
+    """
+    result = record_id(value, label)
+    if len(result) != 32:
+        raise BadRequest(f"{label} is not a valid identifier")
+    return result
+
+
 def is_sha256_digest(value: Any) -> bool:
     """A canonical lowercase SHA-256 hex identifier, without coercion."""
     return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
@@ -218,6 +233,7 @@ __all__ = [
     "canonical_json_bytes",
     "canonical_sha256",
     "decode_json",
+    "strict_record_id",
     "is_sha256_digest",
     "require_object_fields",
     "decode_canonical_object",

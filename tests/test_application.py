@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 from applications.tools.errors import AppError
@@ -126,10 +127,41 @@ class PersistenceTests(ApplicationFixture):
         except MatchStateError:
             return None
 
+    def test_two_independent_database_connections_share_revision_and_receipts(self):
+        other = ParallaxApplication(data_dir=self.path, max_matches=8)
+        self.addCleanup(other.close)
+        key = new_id()
+        created = self.app.create(key, "kappa-01")
+        self.assertEqual(other.create(key, "kappa-01"), created)
+        mid = created.match_id
+        a, b = self.app.view(mid), other.view(mid)
+        self.assertEqual(a, b)
+        committed = self.app.mutate(mid, new_id(), "commit", a.revision,
+                                    token=a.observation_token, actions=[])
+        with self.assertRaises(MatchStateError):
+            other.mutate(mid, new_id(), "commit", b.revision,
+                         token=b.observation_token, actions=[])
+        self.assertEqual(other.view(mid).revision, committed.revision)
+
+    def test_capacity_limit_and_validation_failure_do_not_record_success(self):
+        other_dir = self.path / "capacity"
+        with ParallaxApplication(data_dir=other_dir, max_matches=1) as app:
+            created = app.create(new_id(), "kappa-01")
+            with self.assertRaises(MissionCapacityError):
+                app.create(new_id(), "kappa-01")
+            view = app.view(created.match_id)
+            key = new_id()
+            with self.assertRaises(MatchStateError):
+                app.mutate(created.match_id, key, "commit", 1,
+                           token=view.observation_token, actions=[])
+            self.assertEqual(app.check_storage(), {"missions": 1, "receipts": 1})
+            self.assertTrue(app.mutate(created.match_id, key, "commit", view.revision,
+                            token=view.observation_token, actions=[]).committed)
+
     def test_receipt_write_failure_rolls_back_real_database(self):
         mid = self.create().match_id
         view = self.app.view(mid)
-        with sqlite3.connect(self.path / "missions.sqlite3") as db:
+        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
             db.execute("""CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
                         BEGIN SELECT RAISE(ABORT, 'test transaction failure'); END""")
         key = new_id()
