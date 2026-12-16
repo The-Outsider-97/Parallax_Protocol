@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from collections import defaultdict
 
-from utils.pp_helpers import clamp_int, canonical_edge
+from utils.pp_helpers import allocate_proportionally, clamp_int, canonical_edge
 from .state import Action, Relay, Trunk, Tuning
 
 
@@ -56,14 +56,9 @@ def apply_load_operations(relays: tuple[Relay, ...], trunks: tuple[Trunk, ...],
             if amount:
                 requests[dest.id].append((a, amount))
     for dest_id, group in sorted(requests.items()):
-        total = sum(v for _, v in group)
-        budget = min(total, nodes[dest_id].capacity - nodes[dest_id].load)
-        allocations = [v * budget // total for _, v in group]
-        residual = budget - sum(allocations)
-        for i, (_, request) in enumerate(group):
-            if residual and allocations[i] < request:
-                allocations[i] += 1
-                residual -= 1
+        allocations = allocate_proportionally(
+            tuple(v for _, v in group), nodes[dest_id].capacity - nodes[dest_id].load
+        )
         for (a, _), amount in zip(group, allocations):
             amounts[a] = amount
             delta[a.target] -= amount

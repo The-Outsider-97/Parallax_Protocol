@@ -28,7 +28,7 @@ from .pp_errors import (
     ModelManifestError,
     ModelNotFoundError,
 )
-from .pp_helpers import decode_json
+from .pp_helpers import decode_json, is_sha256_digest
 
 DEFAULT_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 DEFAULT_MANIFEST_PATH = DEFAULT_MODELS_DIR / "manifest.json"
@@ -37,7 +37,6 @@ MAX_MANIFEST_BYTES = 1 << 20
 DEFAULT_MAX_MODEL_BYTES = 64 << 20
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _FORMAT_SUFFIX = {"json": ".json", "safetensors": ".safetensors", "onnx": ".onnx"}
 _FIELDS = frozenset({
     "id", "version", "format", "path", "sha256", "size_bytes", "contract"
@@ -113,7 +112,7 @@ def _parse_spec(value: Any, limit: int) -> ModelSpec:
         raise ModelManifestError("Unsupported model artifact format.")
     if not _relative_path(value["path"]) or PurePosixPath(value["path"]).suffix != _FORMAT_SUFFIX[fmt]:
         raise ModelManifestError("Invalid model artifact path or extension.")
-    if type(value["sha256"]) is not str or not _DIGEST.fullmatch(value["sha256"]):
+    if not is_sha256_digest(value["sha256"]):
         raise ModelManifestError("Model SHA-256 must be 64 lowercase hexadecimal characters.")
     if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= limit:
         raise ModelManifestError("Model size is outside the configured limit.")

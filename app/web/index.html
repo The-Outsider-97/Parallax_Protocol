@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parallax Protocol — local operator API</title>
+  <link rel="stylesheet" href="/api-console.css">
+</head>
+<body>
+<main>
+  <header><p class="eyebrow">PARALLAX PROTOCOL / LOCAL HOST</p>
+  <h1>Authoritative engine</h1>
+  <p>This is the local API landing page, not the legacy browser game or the future graphical client.</p></header>
+  <section><h2>Service status</h2><p id="status" role="status">Requesting service status…</p>
+  <button id="refresh" type="button">Refresh status</button>
+  <pre id="health" aria-label="Service status response"></pre></section>
+  <section><h2>Validated scenarios</h2><p>Only public scenario metadata is shown.</p>
+  <ul id="scenarios"></ul></section>
+  <section><h2>Saved missions</h2><p>First 25 records, newest first. Resume by requesting the mission's current observation.</p>
+  <ul id="matches"></ul><p id="count"></p></section>
+  <section><h2>API reference</h2>
+  <p>All requests use the authenticated same-origin session. Mutations require the <code>X-SLAI-parallax</code> marker and a JSON body. Read the repository's <code>docs/API.md</code> for request schemas and a complete lifecycle example.</p>
+  <p><a href="/api/v1/health">Health</a> · <a href="/api/v1/scenarios">Scenarios</a> · <a href="/api/v1/matches">Missions</a></p>
+  </section>
+</main>
+<script src="/api-console.js" defer></script>
+</body>
+</html>

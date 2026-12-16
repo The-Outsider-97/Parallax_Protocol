@@ -9,7 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from typing import Any
+
+from applications.tools.validation import record_id
+from applications.tools.errors import BadRequest
 
 from .pp_errors import CanonicalEncodingError, StateInvariantError
 
@@ -142,6 +146,83 @@ def decode_json(data: bytes) -> Any:
     )
 
 
+def strict_record_id(value: Any, label: str = "id") -> str:
+    """Shared SLAI opaque ID, tightened to exactly 32 characters.
+
+    Used by both the HTTP and persistence boundaries. The shared validator
+    owns identifier syntax; the explicit length prevents end-anchor aliases.
+    """
+    result = record_id(value, label)
+    if len(result) != 32:
+        raise BadRequest(f"{label} is not a valid identifier")
+    return result
+
+
+def is_sha256_digest(value: Any) -> bool:
+    """A canonical lowercase SHA-256 hex identifier, without coercion."""
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def require_object_fields(value: Any, required: set[str], *,
+                          optional: set[str] | None = None) -> dict[str, Any]:
+    """Strict object schema; do not echo arbitrary untrusted field names."""
+    if type(value) is not dict:
+        raise ValueError("Expected a JSON object.")
+    names = set(value)
+    if not required <= names <= required | (optional or set()):
+        raise ValueError("Object contains missing or unsupported fields.")
+    return value
+
+
+def decode_canonical_object(data: bytes, *, max_bytes: int) -> dict[str, Any]:
+    """Decode bounded integer-domain JSON; no floats, surrogates or duplicate keys.
+
+    Unlike canonical_json_bytes, input key order and whitespace are irrelevant.
+    Errors are ValueError so API/storage callers can classify the boundary.
+    """
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("Invalid byte limit.")
+    if type(data) is not bytes or not 0 < len(data) <= max_bytes:
+        raise ValueError("JSON body is empty or outside its size limit.")
+    try:
+        value = decode_json(data)
+        _validate_canonical(value)
+    except (ValueError, RecursionError, CanonicalEncodingError) as exc:
+        raise ValueError("Invalid integer-domain JSON.") from exc
+    if type(value) is not dict:
+        raise ValueError("Expected a JSON object.")
+    return value
+
+
+def allocate_proportionally(requests: tuple[int, ...], capacity: int) -> tuple[int, ...]:
+    """Proportional integer floors, then residual units in input order.
+
+    Callers supply a canonical request order. No allocation exceeds its
+    request, and the sum equals min(capacity, sum(requests)). Python uses
+    exact integer intermediates; a port must preserve that arithmetic.
+    """
+    if type(requests) is not tuple:
+        raise StateInvariantError("Allocation requires an ordered tuple.")
+    _safe_integer(capacity)
+    for value in requests:
+        _safe_integer(value)
+    if capacity < 0 or any(value < 0 for value in requests):
+        raise StateInvariantError("Allocation requires nonnegative inputs.")
+    total = sum(requests)
+    if total == 0:
+        return (0,) * len(requests)
+    budget = min(capacity, total)
+    values = [value * budget // total for value in requests]
+    residual = budget - sum(values)
+    for i, request in enumerate(requests):
+        if residual and values[i] < request:
+            values[i] += 1
+            residual -= 1
+    if residual or sum(values) != budget:
+        raise StateInvariantError("Allocation did not conserve capacity.")
+    return tuple(values)
+
+
 __all__ = [
     "MAX_SAFE_INTEGER",
     "MAX_CANONICAL_DEPTH",
@@ -152,4 +233,9 @@ __all__ = [
     "canonical_json_bytes",
     "canonical_sha256",
     "decode_json",
+    "strict_record_id",
+    "is_sha256_digest",
+    "require_object_fields",
+    "decode_canonical_object",
+    "allocate_proportionally",
 ]
