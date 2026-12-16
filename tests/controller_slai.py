@@ -6,6 +6,8 @@ python -m tests.controller_slai --slai-checkout PATH --slai-python PATH
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 from dataclasses import replace
 from pathlib import Path
 import unittest
@@ -17,8 +19,8 @@ from core.observation import observe
 from core.rules import new_game
 from core.scenario import load_scenario
 from core.state import state_digest
-from services.controller_evaluation import run_arm
-from utils.pp_errors import ControllerExecutionError
+from services.controller_evaluation import main as benchmark_main, run_arm
+from utils.pp_errors import ControllerExecutionError, ControllerTimeoutError
 
 
 class RealAgentAcceptance(unittest.TestCase):
@@ -63,6 +65,25 @@ class RealAgentAcceptance(unittest.TestCase):
             with self.assertRaises(ControllerExecutionError):
                 worker.start()
 
+    @unittest.skipUnless(os.name == "posix", "Real SIGSTOP fault injection requires POSIX")
+    def test_stalled_real_worker_never_falls_back(self):
+        state = new_game(load_scenario("kappa-01"))
+        obs = observe(state)
+        before = state_digest(state)
+        with SLAIController(python=self.python, checkout=self.checkout, mode="full",
+                            decision_timeout=5) as worker:
+            decide(worker, obs)
+            os.kill(worker._transport.process.pid, signal.SIGSTOP)
+            with self.assertRaises(ControllerTimeoutError):
+                decide(worker, obs)
+            self.assertEqual(worker.decisions, 1)
+            self.assertEqual(worker.failures, 1)
+            self.assertEqual(worker.timeouts, 1)
+            self.assertIsNone(worker.last_decision)
+            self.assertEqual(state_digest(state), before)
+            with self.assertRaises(ControllerExecutionError):
+                worker.start()
+
     def test_equal_observations_and_unrevealed_events(self):
         scenario = load_scenario("kappa-01")
         modified = replace(scenario, events=tuple(
@@ -92,11 +113,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slai-checkout", type=Path, required=True)
     parser.add_argument("--slai-python", type=Path, required=True)
+    parser.add_argument("--qualify", action="store_true", help="Run the full repeated held-out benchmark after acceptance passes")
+    parser.add_argument("--output", type=Path, help="New private benchmark report/replay directory (requires --qualify)")
     args = parser.parse_args(argv)
+    if args.output is not None and not args.qualify:
+        parser.error("--output requires --qualify")
     RealAgentAcceptance.checkout = args.slai_checkout
     RealAgentAcceptance.python = args.slai_python
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RealAgentAcceptance)
-    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 2
+    if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+        return 2
+    if not args.qualify:
+        return 0
+    command = ["--qualify", "--slai-checkout", str(args.slai_checkout),
+               "--slai-python", str(args.slai_python)]
+    if args.output is not None:
+        command.extend(("--output", str(args.output)))
+    return benchmark_main(command)
 
 
 if __name__ == "__main__":

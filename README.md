@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an authoritative Python core (`pp-core-2`, schema 2) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. The pp-core-2 candidate separates legacy saves, varies telemetry distortion, rejects late recovery, and adds a controlled advanced scenario and strategic qualification gates. These changes require fresh qualification; Windows human playtesting, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an authoritative Python core (`pp-core-2`, schema 2) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. The pp-core-2 candidate separates legacy saves, varies telemetry distortion, rejects late recovery, and adds a controlled advanced scenario and strategic qualification gates. These changes require fresh qualification; Windows human playtesting, headless SLAI runtime qualification, competitive controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md) · [Verification register](docs/VERIFICATION.md).
 
@@ -653,7 +653,11 @@ Parallax_Protocol/
 │   ├── base.py
 │   ├── npc.py
 │   ├── player.py
-│   └── slai.py
+│   ├── protocol.py
+│   ├── search.py
+│   ├── slai.py
+│   ├── transport.py
+│   └── worker.py
 ├── core/
 │   ├── actions.py
 │   ├── economy.py
@@ -667,6 +671,7 @@ Parallax_Protocol/
 ├── docs/                      # Research library, research register, user guide
 ├── models/manifest.json
 ├── services/
+│   ├── controller_evaluation.py
 │   ├── evaluation.py
 │   ├── forecast.py
 │   ├── match.py
@@ -704,7 +709,7 @@ The reference implementation for these utilities is the maintained SLAI branch *
 | `utils/config_loader.py` | Default YAML path and agent-compatible facade | `src.utils.configuration.ConfigBinding`, `bind_config`, `logs.logger.get_logger` |
 | `utils/model_loader.py` | Versioned local manifest, exact artifact selection, size/digest checks, immutable verified bytes | Parallax helper and error modules; standard library |
 
-Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. The local API backend and Solo client are implemented; no live SLAI controller is claimed.
+Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. The local API backend and Solo client are implemented. The headless SLAI controller is implemented against real AgentHub, Reasoning and Planning interfaces; its full runtime acceptance is not yet demonstrated. See [controller qualification](docs/EVALUATION.md#headless-slai-controller-qualification).
 
 ### 15.2 Configuration contract
 
@@ -826,7 +831,7 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `app/`, `api/` | Local single-operator API using shared SLAI HTTP and SQLite tools; transactional mission persistence, immutable command receipts, restart recovery, bounded forecasts and terminal-only debrief/replay. |
 | `app/web/` | Authoritative dependency-free graphical Solo client: topology, telemetry, drafts, commitment, forecast, round review, recovery, terminal debrief and replay. Browser acceptance and human playtesting remain release gates. |
 | `services/evaluation.py` | Offline observation-only reference/stress policies, deterministic mission evaluation, replay-linked metrics, headless and persistent application profiling. Runtime and numerical balance certification remain outstanding. |
-| `controllers/` | Reserved live controller interfaces; NPC/SLAI orchestration remains unimplemented. |
+| `controllers/` | Shared observation-only Policy, deterministic NPC portfolio, bounded shared search and persistent real-agent SLAI worker. Headless runtime qualification pending; competitive UI is Stage 4. |
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-2` tuning, schema 2, tutorial and advanced Sector Kappa scenarios. |

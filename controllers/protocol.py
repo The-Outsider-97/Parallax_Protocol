@@ -12,7 +12,7 @@ from utils.pp_helpers import (
     is_sha256_digest, require_object_fields,
 )
 
-VERSION = "pp-controller-2"
+VERSION = "pp-controller-3"
 MAX_FRAME = 128 * 1024
 # Reviewed runtime candidates. Host verifies the exact clean checkout, then
 # the real integration gate establishes runtime compatibility for that revision.
@@ -55,6 +55,39 @@ def decode_frame(raw: bytes) -> dict:
 
 def read_frame(stream) -> dict:
     return decode_frame(stream.readline(MAX_FRAME + 1))
+
+
+def write_frame(stream, value: dict) -> None:
+    """Emit one complete frame even if the raw pipe performs a short write."""
+    remaining = memoryview(frame(value))
+    while remaining:
+        count = stream.write(remaining)
+        if type(count) is not int or not 0 < count <= len(remaining):
+            raise OSError("Worker response pipe failed to make progress.")
+        remaining = remaining[count:]
+    stream.flush()
+
+
+def startup_message(revision: str, mode: str, *, error: str | None = None) -> dict:
+    if revision not in SLAI_ALLOWED_REVISIONS or mode not in ("reasoning", "full"):
+        raise ValueError("Invalid worker startup identity.")
+    identity = {"protocol": VERSION, "revision": revision, "mode": mode}
+    if error is not None:
+        if error not in ("dependency_missing", "initialization_failed"):
+            raise ValueError("Invalid worker startup error.")
+        return {**identity, "status": "error", "error": error}
+    return {**identity, "status": "ready",
+            "agents": ["reasoning", "planning"] if mode == "full" else ["reasoning"]}
+
+
+def startup_response(value: dict, revision: str, mode: str) -> dict:
+    """Bind a ready/error response to the selected runtime, mode and protocol."""
+    if type(value) is not dict:
+        raise ValueError("Invalid worker startup response.")
+    expected = startup_message(revision, mode, error=value.get("error") if value.get("status") == "error" else None)
+    if value != expected:
+        raise ValueError("Worker startup response does not match the requested runtime.")
+    return value
 
 
 def feature_digest(features: dict) -> str:

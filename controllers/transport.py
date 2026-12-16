@@ -48,7 +48,10 @@ class WorkerTransport:
         if not self._exchange_lock.acquire(blocking=False):
             raise RuntimeError("Concurrent worker exchange is prohibited.")
         try:
-            if self._closed or self.process.poll() is not None:
+            # Startup can fail after writing its structured response and exit
+            # before the host begins reading. Drain that buffered response;
+            # a new request to an already exited child is still prohibited.
+            if self._closed or (outgoing is not None and self.process.poll() is not None):
                 raise OSError("Worker is not running.")
             if outgoing is not None and (type(outgoing) is not bytes or
                     len(outgoing) > self.max_frame or not outgoing.endswith(b"\n")
@@ -66,10 +69,21 @@ class WorkerTransport:
                                 raise OSError("Worker pipe closed.")
                             remaining = remaining[n:]
                         self.process.stdin.flush()
-                    raw = self.process.stdout.readline(self.max_frame + 1)
-                    if not raw or len(raw) > self.max_frame or not raw.endswith(b"\n"):
-                        raise ValueError("Worker frame absent, truncated or too large.")
-                    result.put((True, raw))
+                    # Popen uses raw pipes: FileIO.readline reads one byte at
+                    # a time. Read bounded chunks instead, retaining at most
+                    # max_frame + 1 bytes and refusing unsolicited extra data.
+                    raw = bytearray()
+                    while len(raw) <= self.max_frame:
+                        chunk = self.process.stdout.read(min(8192, self.max_frame + 1 - len(raw)))
+                        if not chunk:
+                            break
+                        raw.extend(chunk)
+                        if b"\n" in chunk:
+                            break
+                    if (not raw or len(raw) > self.max_frame or not raw.endswith(b"\n")
+                            or b"\n" in raw[:-1]):
+                        raise ValueError("Worker frame absent, truncated, too large or unsolicited.")
+                    result.put((True, bytes(raw)))
                 except (OSError, ValueError) as exc:
                     result.put((False, exc))
 
