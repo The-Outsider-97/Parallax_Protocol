@@ -132,6 +132,25 @@ def combined(observation: Observation) -> tuple[Action, ...]:
     return _greedy(observation, _priorities(observation, "combined"))
 
 
+def reserve_only(obs: Observation) -> tuple[Action, ...]:
+    """Adversarial baseline: draw reserve whenever legal, never maintain."""
+    return _greedy(obs, {a: 1 for a in legal_intents(obs) if a.kind == "reserve"})
+
+
+def negotiate_only(obs: Observation) -> tuple[Action, ...]:
+    """Adversarial baseline: repeatedly negotiate without other operations."""
+    trust = {f.id: f.trust for f in obs.factions}
+    return _greedy(obs, {a: 101 - trust[a.target] for a in legal_intents(obs)
+                         if a.kind == "negotiate"})
+
+
+def shed_only(obs: Observation) -> tuple[Action, ...]:
+    """Adversarial baseline: maximize accepted shedding without maintenance."""
+    load = {r.id: r.load for r in obs.relays}
+    return _greedy(obs, {a: load[a.target] + 1 for a in legal_intents(obs)
+                         if a.kind == "shed"})
+
+
 def lookahead(obs: Observation) -> tuple[Action, ...]:
     """Bounded comparison of heuristic batches and four single intents.
 
@@ -170,6 +189,10 @@ POLICIES: tuple[tuple[str, Policy], ...] = (
     ("workload", workload), ("diplomacy", diplomacy), ("combined", combined),
     ("lookahead", lookahead),
 )
+STRESS_POLICIES: tuple[tuple[str, Policy], ...] = (
+    ("reserve-only", reserve_only), ("negotiate-only", negotiate_only),
+    ("shed-only", shed_only),
+)
 
 
 @dataclass(frozen=True)
@@ -193,6 +216,10 @@ class Evaluation:
     faction_trust: tuple[tuple[str, int], ...]
     gross_spent: Resources
     final_resources: Resources
+    regenerated: Resources
+    reserve_energy_credited: int
+    peak_offline: int
+    service_shortfall_rounds: int
     action_counts: tuple[tuple[str, int], ...]
     action_status_counts: tuple[tuple[str, str, int], ...]
     passes: int
@@ -245,13 +272,21 @@ def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
     debrief = terminal_debrief(state)
     counts = Counter(item.action.kind for h in state.history for item in h.actions)
     statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
+    regenerated = Resources(
+        sum(h.income.energy for h in state.history),
+        sum(h.income.bandwidth for h in state.history),
+        sum(h.income.credits for h in state.history),
+    )
     report = Evaluation(
         scenario.id, scenario_digest(scenario), RULES_VERSION, SCHEMA_VERSION,
         policy_id, policy_version, state.outcome, state.last_completed,
         debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
         sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
         sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
-        state.gross_spent, state.resources, tuple(sorted(counts.items())),
+        state.gross_spent, state.resources, regenerated,
+        sum(h.start_effects.reserve_credited for h in state.history),
+        max([sum(r.offline for r in scenario.relays), *(h.offline for h in state.history)]),
+        sum(h.delivered < h.demand for h in state.history), tuple(sorted(counts.items())),
         tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
         sum(not h.actions for h in state.history), state.added, state.withdrawn,
         state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
@@ -369,11 +404,33 @@ def profile_primitives(scenario: Scenario, *, repeat: int, memory: bool = False)
     return result
 
 
+def summarize(runs: tuple[Evaluation, ...]) -> dict:
+    """Descriptive same-scenario diagnostics, never statistical certification."""
+    if not runs or len({(r.scenario_sha256, r.rules_version, r.schema_version) for r in runs}) != 1:
+        raise ValueError("Compare only nonempty runs of an identical frozen scenario.")
+    ids = [r.policy_id for r in runs]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate policy identity in evaluation summary.")
+    best = max(r.ranking for r in runs)
+    counts: Counter[str] = Counter()
+    for r in runs:
+        counts.update(dict(r.action_counts))
+    return {
+        "victorious_policies": sorted(r.policy_id for r in runs if r.outcome == "victory"),
+        "collapsed_policies": sorted(r.policy_id for r in runs if r.outcome == "collapse"),
+        "highest_ranked_policies": sorted(r.policy_id for r in runs if r.ranking == best),
+        "accepted_action_counts": dict(sorted(counts.items())),
+        "observed_victory": any(r.outcome == "victory" for r in runs),
+        "scope": "Only evaluated policies on this exact scenario; no proof of impossibility or general balance.",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", default="kappa-01")
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--policy", choices=("all", *(name for name, _ in POLICIES)), default="all")
+    parser.add_argument("--policy", choices=("all", *(name for name, _ in POLICIES + STRESS_POLICIES)), default="all")
+    parser.add_argument("--stress", action="store_true", help="Include three single-mechanic abuse diagnostics with all reference policies")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--profile", action="store_true", help="Collect wall-clock stage durations")
     parser.add_argument("--storage", action="store_true", help="Also profile real SQLite application/restart")
@@ -388,8 +445,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--output must not already exist")
     scenario = load_scenario(args.scenario, args.config)
     entries = []
+    results = []
     replays = {}
-    for name, policy in POLICIES:
+    selected = POLICIES + STRESS_POLICIES if args.stress or args.policy != "all" else POLICIES
+    for name, policy in selected:
         if args.policy not in ("all", name):
             continue
         first = evaluate(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
@@ -409,11 +468,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.storage:
             row["storage_timings_ns"] = profile_storage(scenario, policy, config_path=args.config, expected=first)
         entries.append(row)
+        results.append(first.result)
         replays[name] = first.replay
     report = {"evaluation_version": 1, "policy_version": POLICY_VERSION,
               "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
-              "runs": entries}
+              "runs": entries, "summary": summarize(tuple(results))}
     if args.profile or args.storage:
         report["measurement_environment"] = {
             "python": platform.python_version(), "system": platform.system(),
