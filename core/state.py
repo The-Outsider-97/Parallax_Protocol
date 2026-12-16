@@ -312,6 +312,15 @@ def _integer(value: int, low: int = 0, high: int = MAX_SAFE_INTEGER) -> bool:
     return type(value) is int and low <= value <= high
 
 
+def _check_start_effects(effects: StartEffects, capacities: dict[str, int], tuning: Tuning) -> None:
+    _require(_integer(effects.reserve_credited, 0, tuning.reserve_energy),
+             "Invalid reserve credit.")
+    ids = tuple(rid for rid, _ in effects.recovered)
+    _require(ids == tuple(sorted(set(ids))), "Noncanonical or duplicate recovered relay.")
+    _require(all(rid in capacities and _integer(amount, 0, min(capacities[rid], tuning.repair_load))
+                 for rid, amount in effects.recovered), "Invalid recovered workload.")
+
+
 def assert_invariants(state: GameState) -> None:
     """Check authoritative boundaries; never return partial state after failure."""
     s, t = state.scenario, state.scenario.tuning
@@ -322,6 +331,9 @@ def assert_invariants(state: GameState) -> None:
              "Round index outside mission.")
     _require(state.round == state.last_completed + int(state.phase == "planning"), "Round lifecycle mismatch.")
     _require(state.phase == "terminal" or state.last_completed < s.rounds, "Active mission beyond deadline.")
+    _require(state.phase != "terminal" or state.last_completed > 0, "Terminal mission without a completed round.")
+    _require(state.outcome not in ("victory", "complete") or state.last_completed == s.rounds,
+             "Mission completed before its deadline.")
     _require(tuple(r.id for r in state.relays) == tuple(r.id for r in s.relays), "Relay identity changed.")
     _require(tuple(e.key for e in state.trunks) == tuple(e.key for e in s.trunks), "Trunk identity changed.")
     _require(tuple(f.id for f in state.factions) == FACTION_IDS, "Faction identity changed.")
@@ -351,43 +363,82 @@ def assert_invariants(state: GameState) -> None:
                                        state.cumulative_service)), "Invalid workload ledger.")
     _require(sum(r.load for r in state.relays) + state.unserved + state.shed ==
              s.initial_workload + state.added - state.withdrawn, "Workload conservation failed.")
-    _require(state.reserve_due is None or state.reserve_due == state.round + 1,
+    _require(state.reserve_due is None or (state.phase != "planning"
+             and _integer(state.reserve_due, state.round + 1, state.round + 1)),
              "Invalid reserve deadline.")
     _require(len(state.history) == state.last_completed and
              all(record.round == i for i, record in enumerate(state.history, 1)), "History discontinuity.")
     _require(_integer(state.streak, 0, state.longest_streak)
              and _integer(state.longest_streak, 0, state.last_completed), "Invalid objective streak.")
     _require(type(state.ever_offline) is bool and type(state.ever_shortfall) is bool, "Invalid objective flags.")
-    _require(state.cumulative_service == sum(min(h.delivered, h.demand) for h in state.history),
-             "Cumulative service mismatch.")
+    capacities = {r.id: r.capacity for r in state.relays}
+    capacity = sum(capacities.values())
+    events_by_round: dict[int, list[Event]] = {}
+    for event in s.events:
+        events_by_round.setdefault(event.round, []).append(event)
+    _check_start_effects(state.start_effects, capacities, t)
     totals = ZERO
     balance = s.resources
-    run = longest = 0
+    run = longest = service = added = withdrawn = shed = 0
     for h in state.history:
+        _check_start_effects(h.start_effects, capacities, t)
+        _require(all(_integer(getattr(h.income, name)) and _integer(getattr(h.cost, name))
+                     for name in RESOURCE_NAMES), "Invalid historical resource changes.")
         totals = totals.add(h.cost)
         opening = balance.add(Resources(h.start_effects.reserve_credited, 0, 0))
         _require(t.caps.covers(opening) and opening.covers(h.cost), "Historical spending was not funded.")
-        _require(all(_integer(getattr(h.income, name)) and _integer(getattr(h.cost, name))
-                     for name in RESOURCE_NAMES), "Invalid historical resource changes.")
         balance = opening.subtract(h.cost).add(h.income)
         _require(balance == h.resources and t.caps.covers(balance), "Historical resource ledger mismatch.")
-        _require(h.demand == s.demand[h.round - 1] and _integer(h.delivered, 0)
+        _require(h.demand == s.demand[h.round - 1] and _integer(h.delivered, 0, capacity)
+                 and _integer(h.discrepancy, 0, capacity)
                  and _integer(h.stability, 0, 100) and _integer(h.offline, 0, len(state.relays)),
                  "Historical round metrics invalid.")
+        _require(tuple(r.id for r in h.readings) == tuple(capacities)
+                 and all(_integer(r.strain, 0, 100) and _integer(r.load, 0, capacities[r.id])
+                         and type(r.verified) is bool for r in h.readings),
+                 "Invalid historical readings.")
+        _require(tuple(fid for fid, _ in h.faction_trust) == FACTION_IDS
+                 and all(_integer(trust, 0, 100) for _, trust in h.faction_trust),
+                 "Invalid historical faction trust.")
+        keys = tuple(item.action.key for item in h.actions)
+        _require(keys == tuple(sorted(set(keys))) and len(keys) <= s.max_slots,
+                 "Noncanonical historical action batch.")
+        due = sorted(events_by_round.get(h.round, ()), key=lambda event: event.id)
+        _require(tuple(item.id for item in h.events) == tuple(event.id for event in due),
+                 "Event execution round or order mismatch.")
+        for item, event in zip(h.events, due):
+            _require(_integer(item.amount, -MAX_SAFE_INTEGER)
+                     and (event.amount <= item.amount <= 0
+                          if event.kind == "workload" and event.amount < 0
+                          else item.amount == event.amount), "Invalid event result.")
+            if event.kind == "workload":
+                added += max(0, item.amount)
+                withdrawn += max(0, -item.amount)
+        for item in h.actions:
+            if item.action.kind == "shed":
+                _require(_integer(item.amount, 0, t.shed_load), "Invalid historical shed amount.")
+                shed += item.amount
+        service += min(h.delivered, h.demand)
         run = run + 1 if h.stability >= t.streak_stability else 0
         longest = max(longest, run)
     if state.phase == "planning":
         balance = balance.add(Resources(state.start_effects.reserve_credited, 0, 0))
     elif state.history:
-        _require(state.start_effects == state.history[-1].start_effects, "Start-effect history mismatch.")
+        last = state.history[-1]
+        _require(state.start_effects == last.start_effects, "Start-effect history mismatch.")
+        _require(last.stability == true_stability(state.relays)
+                 and last.offline == sum(r.offline for r in state.relays),
+                 "Resolved network summary mismatch.")
+    expected_trust = (state.history[-1].faction_trust if state.history else
+                      tuple((f.id, f.trust) for f in s.factions))
+    _require(tuple((f.id, f.trust) for f in state.factions) == expected_trust,
+             "Current faction trust differs from history.")
+    _require((state.added, state.withdrawn, state.shed, state.cumulative_service) ==
+             (added, withdrawn, shed, service), "Historical workload ledger mismatch.")
     _require(balance == state.resources and totals == state.gross_spent, "Resource ledger mismatch.")
     _require(state.streak == run and state.longest_streak == longest, "Objective streak mismatch.")
     _require(state.ever_offline == (any(r.offline for r in s.relays) or any(h.offline for h in state.history))
              and state.ever_shortfall == any(h.delivered < h.demand for h in state.history),
              "Objective history mismatch.")
-    _require(_integer(state.start_effects.reserve_credited, 0, t.reserve_energy)
-             and all(rid in {r.id for r in state.relays} and _integer(amount, 0, t.repair_load)
-                     for rid, amount in state.start_effects.recovered), "Invalid start effects.")
-    expected_events = tuple(sorted(e.id for e in s.events if e.round <= state.last_completed))
-    actual_events = tuple(sorted(e.id for h in state.history for e in h.events))
-    _require(actual_events == expected_events, "Event execution mismatch.")
+    # Full replay reconstruction still verifies exact transitions and digests.
+    # These local invariants detect inconsistent ledgers before publication.
