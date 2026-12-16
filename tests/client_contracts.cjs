@@ -3,8 +3,8 @@
 // Pure production-client contract tests. No browser, fake engine or network.
 // Node loads the exact served source; boot() is disabled without a document.
 function verifyContracts(source) {
-  const {pendingRecord,receiptMatches,saved} = new Function(
-    "sessionStorage", source + "\nreturn {pendingRecord,receiptMatches,saved};"
+  const {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames} = new Function(
+    "sessionStorage", source + "\nreturn {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames};"
   )({getItem: name => ({empty:"",broken:"{",valid:"null"})[name] ?? null});
   const id="a".repeat(32),mid="b".repeat(32),token="c".repeat(64),path="/matches/"+mid;
   const commands=[
@@ -50,6 +50,18 @@ function verifyContracts(source) {
   check(!receiptMatches(cmd,{request_id:id,match_id:mid,...raw,phase:"planning"}),"resolve cannot return planning");
   check(!receiptMatches(cmd,{request_id:id,match_id:mid,...raw,phase:"terminal"}),"terminal requires terminal outcome");
   check(!receiptMatches(cmd,{request_id:id,match_id:id,...raw}),"receipt must bind target match");
+  check(costLabel({energy:12,bandwidth:0,credits:0})==="12 energy","single resource cost");
+  check(costLabel({energy:0,bandwidth:0,credits:0})==="no resource cost","free action");
+  check(costLabel({energy:2,bandwidth:3,credits:4})==="2 energy, 3 bandwidth, 4 credits","combined cost");
+  check(objectiveNames.join("|")==="Stability streak|All factions meet leverage thresholds|No relay went offline|No service shortfall","debrief names match engine objective order");
+  const o={round:9,phase:"planning",rounds:12,assigned_meter:20,unserved:10,
+    tuning:{repair_delay:2,repair_load:2},
+    relays:[{offline:true,capacity:8,repair_due:null},{offline:true,capacity:1,repair_due:12},
+            {offline:true,capacity:5,repair_due:13},{offline:false,capacity:8,repair_due:null}]};
+  check(currentRecoveryEstimate(o)===23,"count only eligible offline repairs, cap at capacity");
+  check(currentRecoveryEstimate({...o,unserved:1})===21,"cap recovery at unserved workload");
+  check(currentRecoveryEstimate({...o,round:11})===21,"exclude new repair that cannot finish");
+  check(currentRecoveryEstimate({...o,round:10,phase:"review"})===21,"review advances earliest action round");
   return checks;
 }
 
