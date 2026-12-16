@@ -27,6 +27,8 @@ class MissionView:
     observation_token: str
     observation: Observation
     legal_actions: tuple[Action, ...]
+    # Owner-only intent, not part of the controller's public Observation.
+    committed_actions: tuple[Action, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,8 @@ class MissionSession:
 
     Every mutation is locked and publishes its successor only after full
     validation. Repeated/stale requests fail without duplicate execution.
-    Checkpoints are allowed only without an unresolved commitment.
+    Replay-only checkpoints require no unresolved commitment; private durable
+    snapshots preserve unresolved batches and their exact revision.
     """
     def __init__(self, match_id: str, participant: str, scenario: Scenario):
         if any(type(x) is not str or not x or len(x) > 128 for x in (match_id, participant)):
@@ -118,7 +121,8 @@ class MissionSession:
         observation = observe(self._state)
         return MissionView(self._match_id, self._participant, self._revision,
                            self._batch is not None, observation_digest(observation), observation,
-                           () if self._batch is not None else legal_intents(observation))
+                           () if self._batch is not None else legal_intents(observation),
+                           None if self._batch is None else self._batch.actions)
 
     def view(self, match_id: str, participant: str) -> MissionView:
         with self._lock:

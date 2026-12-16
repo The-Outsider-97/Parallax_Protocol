@@ -85,6 +85,8 @@ class PersistenceTests(ApplicationFixture):
         self.restart()
         restored = self.app.view(mid)
         self.assertTrue(restored.committed)
+        self.assertEqual(restored.committed_actions, ())
+        self.assertEqual(restored.legal_actions, ())
         self.assertEqual(restored.revision, locked.revision)
         self.assertEqual(self.app.mutate(mid, key, "commit", view.revision,
                          token=view.observation_token, actions=[]), locked)
@@ -99,8 +101,12 @@ class PersistenceTests(ApplicationFixture):
         mid = self.create().match_id
         committed = self.commit(mid, [{"kind": "audit", "target": "C4"},
                                       {"kind": "stabilize", "target": "C4"}])
+        before = self.app.view(mid)
+        self.assertEqual({a.kind for a in before.committed_actions}, {"audit", "stabilize"})
         self.restart()
+        self.assertEqual(self.app.view(mid), before)
         self.app.mutate(mid, new_id(), "resolve", committed.revision)
+        self.assertIsNone(self.app.view(mid).committed_actions)
         result = self.app.view(mid).observation.history[-1]
         self.assertEqual({a.action.kind for a in result.actions}, {"audit", "stabilize"})
         self.assertEqual(result.cost.energy, 12)
@@ -168,7 +174,7 @@ class PersistenceTests(ApplicationFixture):
         with self.assertRaises(AppError):
             self.app.mutate(mid, key, "commit", view.revision, token=view.observation_token, actions=[])
         self.assertEqual(self.app.view(mid), view)
-        with sqlite3.connect(self.path / "missions.sqlite3") as db:
+        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
             db.execute("DROP TRIGGER reject_receipt")
         self.assertTrue(self.app.mutate(mid, key, "commit", view.revision,
                         token=view.observation_token, actions=[]).committed)
@@ -192,7 +198,7 @@ class PersistenceTests(ApplicationFixture):
 
     def test_corrupt_checkpoint_is_rejected(self):
         mid = self.create().match_id
-        with sqlite3.connect(self.path / "missions.sqlite3") as db:
+        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
             db.execute("UPDATE missions SET digest = ? WHERE id = ?", ("0" * 64, mid))
         with self.assertRaises(CheckpointIntegrityError):
             self.app.view(mid)
@@ -202,7 +208,7 @@ class PersistenceTests(ApplicationFixture):
     def test_corrupt_receipt_is_rejected(self):
         key = new_id()
         self.app.create(key, "kappa-01")
-        with sqlite3.connect(self.path / "missions.sqlite3") as db:
+        with closing(sqlite3.connect(self.path / "missions.sqlite3")) as db, db:
             db.execute("UPDATE command_receipts SET digest = ? WHERE request_id = ?", ("0" * 64, key))
         with self.assertRaises(CheckpointIntegrityError):
             self.app.create(key, "kappa-01")
@@ -304,6 +310,8 @@ class HTTPTests(ApplicationFixture):
         url = "/api/v1/matches/" + mid
         _, _, raw = self.request("GET", url)
         view = json.loads(raw)["data"]
+        self.assertIsNone(view["committed_actions"])
+        self.assertNotIn("committed_actions", view["observation"])
         self.assertNotIn("compromised", view["observation"]["relays"][0])
         self.assertEqual(view["observation"]["events"], [])
         self.assertNotIn("state_digest", view["observation"])
@@ -320,6 +328,9 @@ class HTTPTests(ApplicationFixture):
         self.assertEqual(status, 200)
         lock = json.loads(raw)["data"]
         self.assertTrue(lock["committed"])
+        locked_view = json.loads(self.request("GET", url)[2])["data"]
+        self.assertEqual(locked_view["committed_actions"], [])
+        self.assertEqual(locked_view["legal_actions"], [])
         self.assertEqual(self.request("POST", url + "/forecast", body=projection)[0], 409)
         resolve = {"request_id": new_id(), "revision": lock["revision"]}
         status, _, raw = self.request("POST", url + "/resolve", body=resolve)
@@ -328,6 +339,59 @@ class HTTPTests(ApplicationFixture):
         self.assertEqual(self.request("POST", url + "/resolve", body=resolve)[2], raw)
         self.assertEqual(self.request("POST", url + "/advance",
                          body={"request_id": new_id(), "revision": review["revision"]})[0], 200)
+
+    def test_terminal_http_lifecycle_replay_and_debrief(self):
+        self.login()
+
+        def command(method, path, body=None, expected=200):
+            status, _, raw = self.request(method, path, body=body)
+            self.assertEqual(status, expected, raw)
+            return json.loads(raw)["data"]
+
+        created = command("POST", "/api/v1/matches",
+                          {"request_id": new_id(), "scenario_id": "kappa-01"}, 201)
+        url = "/api/v1/matches/" + created["match_id"]
+        rounds = command("GET", url)["observation"]["rounds"]
+        for _ in range(rounds):
+            view = command("GET", url)
+            self.assertEqual(view["observation"]["phase"], "planning")
+            self.assertEqual(self.request("GET", url + "/debrief")[0], 409)
+            self.assertEqual(self.request("GET", url + "/replay")[0], 409)
+            payload = {"request_id": new_id(), "revision": view["revision"],
+                       "observation_token": view["observation_token"], "actions": []}
+            locked = command("POST", url + "/commit", payload)
+            self.assertEqual(command("POST", url + "/commit", payload), locked)
+            self.assertTrue(locked["committed"])
+            resolved = command("POST", url + "/resolve",
+                               {"request_id": new_id(), "revision": locked["revision"]})
+            self.assertEqual(resolved["revision"], locked["revision"] + 1)
+            if resolved["phase"] == "terminal":
+                break
+            self.assertEqual(resolved["phase"], "review")
+            command("POST", url + "/advance",
+                    {"request_id": new_id(), "revision": resolved["revision"]})
+        terminal = command("GET", url)
+        self.assertEqual(terminal["observation"]["phase"], "terminal")
+        self.assertEqual(self.request("POST", url + "/advance", body={
+            "request_id": new_id(), "revision": terminal["revision"]})[0], 409)
+        status, _, raw = self.request("GET", url + "/replay")
+        self.assertEqual(status, 200)
+        replay = restore_replay(raw)
+        self.assertEqual(replay.outcome, terminal["observation"]["outcome"])
+        self.assertEqual(replay.last_completed, terminal["observation"]["last_completed"])
+        frames = []
+        start = 1
+        while start is not None:
+            page = command("GET", url + f"/debrief?start_round={start}&limit=1")
+            self.assertEqual(page["total_frames"], replay.last_completed)
+            self.assertEqual(len(page["frames"]), 1)
+            frames.extend(page["frames"])
+            next_round = page["next_round"]
+            self.assertTrue(next_round is None or next_round > start)
+            start = next_round
+        self.assertEqual([frame["round"] for frame in frames],
+                         list(range(1, replay.last_completed + 1)))
+        self.assertEqual(self.app.check_storage()["missions"], 1)
 
     def test_reject_ambiguous_and_oversize_requests(self):
         self.login()
