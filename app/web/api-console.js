@@ -253,9 +253,9 @@ function updateOperationHelp() {
   const action = view?.legal_actions[Number($("operation").value)];
   $("operation-help").textContent = action ? operationHelp[action.kind] : "No available operation.";
 }
-function recoveryOnlyUpperBound(o) {
-  // A conditional estimate, not a proof: future disclosed/undisclosed events
-  // may add workload. No private event schedule is consulted.
+function currentRecoveryEstimate(o) {
+  // A conditional estimate of current offline recoveries, not a proof of
+  // impossibility: future events or different recovery paths may change it.
   const earliest = o.round + (o.phase === "review" ? 1 : 0);
   const recoverable = o.relays.filter(r => r.offline &&
     (r.repair_due ?? earliest + o.tuning.repair_delay) <= o.rounds);
@@ -272,10 +272,10 @@ function renderGoals(o) {
     "All factions above " + o.tuning.hostile_trust + "% trust (currently " + hostile + " hostile)"
   ];
   $("goals").replaceChildren(...items.map(item => el("li", item)));
-  const upper = recoveryOnlyUpperBound(o), warning = $("recovery-warning");
+  const upper = currentRecoveryEstimate(o), warning = $("recovery-warning");
   warning.hidden = o.phase === "terminal" || upper >= finalDemand;
-  warning.textContent = warning.hidden ? "" : "Service recovery risk: current assigned load plus recoverable unserved load is at most " +
-    upper + " of final demand " + finalDemand + ", without additional workload from events.";
+  warning.textContent = warning.hidden ? "" : "Service recovery risk: restoring currently offline relays could raise assigned load to at most " +
+    upper + " of final demand " + finalDemand + ", assuming no other changes to workload.";
 }
 function render() {
   const o = view.observation;
