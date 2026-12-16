@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.rules import begin_round, new_game, step
+from core.rules import begin_round, new_game, step, terminal_debrief
+from core.observation import observe
 from core.scenario import parse_scenario, parse_tuning
 from core.state import GameState, Scenario, RULES_VERSION, SCHEMA_VERSION, state_digest, to_primitive
 from utils.pp_errors import PPError, ReplayIntegrityError
@@ -27,24 +28,31 @@ def _scenario_document(s: Scenario) -> dict[str, Any]:
     return value
 
 
-def build_replay(state: GameState) -> bytes:
-    """Re-execute committed history and encode a verified checkpoint."""
+def _reconstruct(state: GameState):
+    """Yield real planning/review frames and verify the complete final state."""
     current = new_game(state.scenario)
-    records = []
     for record in state.history:
         if current.phase == "review":
             current = begin_round(current)
-        actions = tuple(item.action for item in record.actions)
-        current = step(current, actions)
-        records.append({
-            "round": record.round,
-            "actions": [to_primitive(a) for a in actions],
-            "digest": state_digest(current),
-        })
+        before = current
+        current = step(before, tuple(item.action for item in record.actions))
+        yield before, current
     if state.phase == "planning" and current.phase == "review":
         current = begin_round(current)
     if current != state:
         raise ReplayIntegrityError("Checkpoint does not match reconstructed history.")
+
+
+def build_replay(state: GameState) -> bytes:
+    """Re-execute committed history and encode a verified checkpoint."""
+    records = []
+    for before, current in _reconstruct(state):
+        record = current.history[-1]
+        records.append({
+            "round": record.round,
+            "actions": [to_primitive(a.action) for a in record.actions],
+            "digest": state_digest(current),
+        })
     raw = canonical_json_bytes({
         "schema_version": SCHEMA_VERSION, "rules_version": RULES_VERSION,
         "tuning": to_primitive(state.scenario.tuning), "scenario": _scenario_document(state.scenario),
@@ -92,3 +100,25 @@ def restore_replay(raw: bytes) -> GameState:
         raise
     except (PPError, ValueError, TypeError, RecursionError, KeyError) as exc:
         raise ReplayIntegrityError("Replay could not be verified.") from exc
+
+
+def build_debrief(state: GameState) -> dict[str, Any]:
+    """Authorized terminal review of actual and observable historical states.
+
+    Reconstruct actual frames from the recorded actions instead of inventing
+    hidden history. The caller must enforce terminal disclosure permissions.
+    """
+    summary = terminal_debrief(state)
+    frames = []
+    for before, after in _reconstruct(state):
+        frames.append({
+            "round": after.round,
+            "planning_observation": to_primitive(observe(before)),
+            "true_planning_relays": to_primitive(before.relays),
+            "resolved_actions": to_primitive(after.history[-1].actions),
+            "resolved_events": to_primitive(after.history[-1].events),
+            "true_resolved_relays": to_primitive(after.relays),
+            "true_stability": after.history[-1].stability,
+            "resolved_observation": to_primitive(observe(after)),
+        })
+    return {"summary": summary, "scenario_id": state.scenario.id, "frames": frames}

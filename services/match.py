@@ -12,9 +12,9 @@ from typing import Any
 
 from core.actions import LockedBatch, legal_intents
 from core.observation import Observation, observe, observation_digest
-from core.rules import begin_round, commit_batch, new_game, resolve_round, terminal_debrief
+from core.rules import begin_round, commit_batch, new_game, resolve_round
 from core.state import Action, GameState, Scenario
-from services.replay import build_replay, restore_replay
+from services.replay import build_debrief, build_replay, restore_replay
 from utils.pp_errors import MatchStateError, ObservationAccessError
 
 
@@ -116,4 +116,4 @@ class MissionSession:
 
     def trusted_debrief(self) -> dict[str, Any]:
         with self._lock:
-            return terminal_debrief(self._state)
+            return build_debrief(self._state)

@@ -356,9 +356,30 @@ def assert_invariants(state: GameState) -> None:
     _require(state.cumulative_service == sum(min(h.delivered, h.demand) for h in state.history),
              "Cumulative service mismatch.")
     totals = ZERO
+    balance = s.resources
+    run = longest = 0
     for h in state.history:
         totals = totals.add(h.cost)
-    _require(totals == state.gross_spent, "Gross expenditure mismatch.")
+        opening = balance.add(Resources(h.start_effects.reserve_credited, 0, 0))
+        _require(t.caps.covers(opening) and opening.covers(h.cost), "Historical spending was not funded.")
+        _require(all(_integer(getattr(h.income, name)) and _integer(getattr(h.cost, name))
+                     for name in RESOURCE_NAMES), "Invalid historical resource changes.")
+        balance = opening.subtract(h.cost).add(h.income)
+        _require(balance == h.resources and t.caps.covers(balance), "Historical resource ledger mismatch.")
+        _require(h.demand == s.demand[h.round - 1] and _integer(h.delivered, 0)
+                 and _integer(h.stability, 0, 100) and _integer(h.offline, 0, len(state.relays)),
+                 "Historical round metrics invalid.")
+        run = run + 1 if h.stability >= t.streak_stability else 0
+        longest = max(longest, run)
+    if state.phase == "planning":
+        balance = balance.add(Resources(state.start_effects.reserve_credited, 0, 0))
+    elif state.history:
+        _require(state.start_effects == state.history[-1].start_effects, "Start-effect history mismatch.")
+    _require(balance == state.resources and totals == state.gross_spent, "Resource ledger mismatch.")
+    _require(state.streak == run and state.longest_streak == longest, "Objective streak mismatch.")
+    _require(state.ever_offline == (any(r.offline for r in s.relays) or any(h.offline for h in state.history))
+             and state.ever_shortfall == any(h.delivered < h.demand for h in state.history),
+             "Objective history mismatch.")
     _require(_integer(state.start_effects.reserve_credited, 0, t.reserve_energy)
              and all(rid in {r.id for r in state.relays} and _integer(amount, 0, t.repair_load)
                      for rid, amount in state.start_effects.recovered), "Invalid start effects.")
