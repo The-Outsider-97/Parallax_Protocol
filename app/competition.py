@@ -52,7 +52,10 @@ def _encoded(pair: Competition):
     left, right = build_replay(pair.left), build_replay(pair.right)
     digest = canonical_sha256({"metadata": meta, "left": sha256(left).hexdigest(),
                                "right": sha256(right).hexdigest()})
-    return canonical_json_bytes(meta), left, right, digest
+    raw = canonical_json_bytes(meta)
+    if len(raw) > 512 * 1024:
+        raise CheckpointIntegrityError("Competitive metadata exceeds its bounded storage limit.")
+    return raw, left, right, digest
 
 
 def _restore(row) -> Competition:
@@ -130,6 +133,7 @@ class CompetitionStore:
                     or type(value["revision"]) is not int or not 0 <= value["revision"] <= 201
                     or value["status"] not in ("active", "terminal", "canceled")
                     or (value["operation"] == "create" and (value["revision"] != 0 or value["status"] != "active"))
+                    or (value["operation"] != "create" and value["revision"] == 0)
                     or (value["operation"] == "cancel") != (value["status"] == "canceled")):
                 raise ValueError("Invalid competition receipt.")
             strict_record_id(value["match_id"])

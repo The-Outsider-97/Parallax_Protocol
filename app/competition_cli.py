@@ -8,7 +8,7 @@ import sys
 
 from applications.tools.validation import new_id
 from app.runtime import ParallaxApplication
-from utils.pp_errors import PPError
+from applications.tools.errors import AppError
 
 
 def main(argv=None):
@@ -38,7 +38,7 @@ def main(argv=None):
                 print("Resolved revision " + str(view["revision"]), file=sys.stderr, flush=True)
             print(json.dumps(view, ensure_ascii=False, indent=2))
             return 0 if view["status"] == "terminal" else 2
-    except PPError as exc:
+    except AppError as exc:
         print(f"{exc.code}: {exc.message}", file=sys.stderr)
         return 2
 

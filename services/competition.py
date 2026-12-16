@@ -15,7 +15,7 @@ from typing import Any
 from controllers.base import decide
 from controllers.npc import investigative, POLICY_VERSION as NPC_VERSION
 from controllers.slai import AgentCall, SLAIController, POLICY_VERSION as SLAI_VERSION, _check_checkout
-from controllers.protocol import AGENT_OPERATIONS, SLAI_ALLOWED_REVISIONS
+from controllers.protocol import AGENT_OPERATIONS, INTENTS, SLAI_ALLOWED_REVISIONS
 from core.actions import legal_intents, operations
 from core.observation import observe, observation_digest
 from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
@@ -150,6 +150,7 @@ def assert_pair(pair: Competition) -> None:
         if (type(audit.round) is not int or type(audit.request_id) is not str
                 or not re.fullmatch(r"[a-f0-9]{32}", audit.request_id)
                 or not is_sha256_digest(audit.observation_token)
+                or audit.intent not in INTENTS
                 or audit.actions_sha256 != expected[(audit.side, audit.round)]
                 or tuple((c.agent, c.operation) for c in audit.calls) != tuple(AGENT_OPERATIONS.items())
                 or any(type(n) is not int or n < 0 for n in

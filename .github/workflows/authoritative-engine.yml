@@ -28,6 +28,9 @@ jobs:
         run: |
           node --check app/web/api-console.js
           node tests/client_contracts.cjs
+          npm install --ignore-scripts --no-audit --no-fund
+          npm test
+          git diff --exit-code -- app/web/client app/web/competitive.html
 
   engine:
     runs-on: ${{ matrix.os }}
@@ -76,7 +79,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/.slai-dependency
-        run: python tests/browser_solo.py
+        run: |
+          python tests/browser_solo.py
+          python -m tests.browser_competition
       - name: Enforce scenario qualification (normal runs)
         id: qualification
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && steps.regression.outcome == 'success' && steps.launcher.outcome == 'success' }}
