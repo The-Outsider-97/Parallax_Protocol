@@ -404,6 +404,31 @@ def profile_primitives(scenario: Scenario, *, repeat: int, memory: bool = False)
     return result
 
 
+@dataclass(frozen=True)
+class RepeatedRun:
+    """Trusted evaluator evidence, not an externally authenticated artifact."""
+    first: Run
+    fingerprints: tuple[tuple[str, str], ...]
+    timings: tuple[tuple[tuple[str, int], ...], ...]
+
+
+def evaluate_repeated(scenario: Scenario, policy: Policy, *, policy_id: str,
+                      policy_version: str, repeat: int, profile: bool = False) -> RepeatedRun:
+    """Execute every repetition; compare full metrics and exact replay bytes."""
+    if type(repeat) is not int or not 1 <= repeat <= 20:
+        raise ValueError("Repetition count must be 1–20.")
+    first = evaluate(scenario, policy, policy_id=policy_id, policy_version=policy_version, profile=profile)
+    fingerprints = [(first.result.state_sha256, first.result.replay_sha256)]
+    timings = [first.timings_ns]
+    for _ in range(1, repeat):
+        other = evaluate(scenario, policy, policy_id=policy_id, policy_version=policy_version, profile=profile)
+        if other.result != first.result or other.replay != first.replay:
+            raise StateInvariantError("Repeated reference-policy evaluation diverged.")
+        fingerprints.append((other.result.state_sha256, other.result.replay_sha256))
+        timings.append(other.timings_ns)
+    return RepeatedRun(first, tuple(fingerprints), tuple(timings))
+
+
 def summarize(runs: tuple[Evaluation, ...]) -> dict:
     """Descriptive same-scenario diagnostics, never statistical certification."""
     if not runs or len({(r.scenario_sha256, r.rules_version, r.schema_version) for r in runs}) != 1:
@@ -425,12 +450,12 @@ def summarize(runs: tuple[Evaluation, ...]) -> dict:
     }
 
 
-def qualification(runs: tuple[Evaluation, ...], *, repeat: int) -> dict:
-    """Conservative release evidence gate, not a proof of general balance.
+def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
+    """Conservative gate over actual in-process repetition evidence.
 
-    The CLI calls this only after byte-identical repeat checks on every run.
-    Failure means the tested portfolio did not meet the declared gate.
+    Not an authenticated external certificate or proof of general balance.
     """
+    runs = tuple(item.first.result for item in evidence)
     summary = summarize(runs)
     required = {name for name, _ in POLICIES + STRESS_POLICIES}
     complete = {r.policy_id for r in runs} == required
@@ -440,7 +465,13 @@ def qualification(runs: tuple[Evaluation, ...], *, repeat: int) -> dict:
     checks = {
         "complete_policy_portfolio": complete,
         "reference_policy_version": all(r.policy_version == POLICY_VERSION for r in runs),
-        "repeated_replay_evidence": type(repeat) is int and repeat >= 2,
+        "repeated_replay_evidence": all(
+            2 <= len(item.fingerprints) <= 20 and len(item.timings) == len(item.fingerprints)
+            and hashlib.sha256(item.first.replay).hexdigest() == item.first.result.replay_sha256
+            and all(pair == (item.first.result.state_sha256, item.first.result.replay_sha256)
+                    for pair in item.fingerprints)
+            for item in evidence
+        ),
         "observation_only_reference_victory": bool(victorious & reference),
         "idle_does_not_win": "idle" not in victorious,
         "no_single_mechanic_stress_victory": not bool(victorious & stress),
@@ -480,21 +511,20 @@ def main(argv: list[str] | None = None) -> int:
     scenario = load_scenario(args.scenario, args.config)
     entries = []
     results = []
+    evidence = []
     replays = {}
     selected = POLICIES + STRESS_POLICIES if args.stress or args.policy != "all" else POLICIES
     for name, policy in selected:
         if args.policy not in ("all", name):
             continue
-        first = evaluate(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
-                         profile=args.profile)
-        samples = [dict(first.timings_ns)]
-        for _ in range(1, args.repeat):
-            other = evaluate(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
-                             profile=args.profile)
-            if other.result != first.result or other.replay != first.replay:
-                raise StateInvariantError("Repeated reference-policy evaluation diverged.")
-            samples.append(dict(other.timings_ns))
-        row = {"result": to_primitive(first.result), "repeat_count": args.repeat}
+        repeated = evaluate_repeated(scenario, policy, policy_id=name, policy_version=POLICY_VERSION,
+                                     repeat=args.repeat, profile=args.profile)
+        first = repeated.first
+        samples = [dict(sample) for sample in repeated.timings]
+        row = {"result": to_primitive(first.result), "repeat_count": len(repeated.fingerprints),
+               "repeat_evidence": [{"state_sha256": state, "replay_sha256": replay}
+                                   for state, replay in repeated.fingerprints]}
+        evidence.append(repeated)
         if args.profile:
             row["engine_timings_ns"] = {stage: {"samples": [s[stage] for s in samples],
                                                "median": median(s[stage] for s in samples)}
@@ -509,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
               "runs": entries, "summary": summarize(tuple(results))}
     if args.qualify:
-        report["qualification"] = qualification(tuple(results), repeat=args.repeat)
+        report["qualification"] = qualification(tuple(evidence))
     if args.profile or args.storage:
         report["measurement_environment"] = {
             "python": platform.python_version(), "system": platform.system(),
