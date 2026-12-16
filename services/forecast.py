@@ -7,13 +7,13 @@ No unseen future events are invented or obtained from the real scenario.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from core.actions import validate_batch
 from core.economy import reserve_income
-from core.network import complete_repairs, quarantined
+from core.network import complete_repairs, delivered_service
 from core.observation import Observation, RelayView, readings
-from core.rules import RoundInput, resolve_dynamics
+from core.rules import RoundDynamics, RoundInput, resolve_dynamics
 from core.state import Relay, Tuning, ZERO
 from utils.pp_errors import InvalidActionError, MatchStateError, StateInvariantError
 
@@ -101,8 +101,7 @@ def build_hypotheses(observation: Observation, *, max_hypotheses: int = 64,
     if not all(options):
         raise StateInvariantError("Observation contains inconsistent relay readings.")
     def service(r):
-        return 0 if r.offline else max(0, r.load - (
-            t.quarantine_service if quarantined(r, observation.round) else 0))
+        return delivered_service((r,), t, observation.round)
     n = len(options)
     min_load, max_load, min_service, max_service = ([0] * (n + 1) for _ in range(4))
     for i in range(n - 1, -1, -1):
@@ -139,6 +138,34 @@ def build_hypotheses(observation: Observation, *, max_hypotheses: int = 64,
     return Hypotheses(tuple(found), examined, not truncated)
 
 
+def _extend(bounds: tuple[int, int], value: int) -> tuple[int, int]:
+    return min(bounds[0], value), max(bounds[1], value)
+
+
+def _accumulate(point: ForecastPoint | None, result: RoundDynamics,
+                round_no: int, demand: int) -> ForecastPoint:
+    """Retain only sufficient statistics, never complete projected trajectories."""
+    terminal = int(result.outcome != "active")
+    if point is None:
+        return ForecastPoint(
+            round_no, 1, (result.stability, result.stability),
+            (result.offline, result.offline), (result.delivered, result.delivered),
+            demand, terminal,
+            tuple((r.id, r.strain, r.strain, r.load, r.load) for r in result.readings),
+        )
+    reports = tuple(
+        (rid, *_extend((lo_s, hi_s), r.strain), *_extend((lo_l, hi_l), r.load))
+        for (rid, lo_s, hi_s, lo_l, hi_l), r in zip(point.readings, result.readings, strict=True)
+    )
+    return ForecastPoint(
+        round_no, point.samples + 1,
+        _extend(point.stability_range, result.stability),
+        _extend(point.offline_range, result.offline),
+        _extend(point.delivered_range, result.delivered),
+        demand, point.terminal_samples + terminal, reports,
+    )
+
+
 def forecast(observation: Observation, actions=(), *, horizon: int = 5,
              max_hypotheses: int = 64, node_budget: int = 100000) -> Forecast:
     """Apply the proposed batch, then pass through the remaining horizon.
@@ -156,7 +183,7 @@ def forecast(observation: Observation, actions=(), *, horizon: int = 5,
         raise InvalidActionError("Forecast search budget exhausted before finding a consistent hypothesis.")
     s, t = observation, observation.tuning
     horizon_end = min(s.rounds, s.round + horizon - 1)
-    results = {r: [] for r in range(s.round, horizon_end + 1)}
+    results: dict[int, ForecastPoint] = {}
     for initial in hypotheses.states:
         relays, trunks, factions, resources, unserved = initial, s.trunks, s.factions, s.resources, s.unserved
         pending_reserve = None
@@ -169,27 +196,16 @@ def forecast(observation: Observation, actions=(), *, horizon: int = 5,
                                   t, relays, trunks, factions, resources, unserved, s.events)
             d = resolve_dynamics(snapshot, batch.actions if round_no == s.round else (),
                                  batch.cost if round_no == s.round else ZERO)
-            results[round_no].append(d)
+            results[round_no] = _accumulate(
+                results.get(round_no), d, round_no, s.demand_schedule[round_no - 1]
+            )
             if d.outcome != "active":
                 break
             relays, trunks, factions, resources, unserved = d.relays, d.trunks, d.factions, d.resources, d.unserved
             pending_reserve = d.reserve_due
-    def extent(items):
-        return min(items), max(items)
-    points = []
-    for round_no, values in results.items():
-        if not values:
-            break
-        reports = tuple((first.id, *extent([d.readings[i].strain for d in values]),
-                         *extent([d.readings[i].load for d in values]))
-                        for i, first in enumerate(values[0].readings))
-        points.append(ForecastPoint(
-            round_no, len(values), extent([d.stability for d in values]),
-            extent([d.offline for d in values]), extent([d.delivered for d in values]),
-            s.demand_schedule[round_no-1], sum(d.outcome != "active" for d in values), reports,
-        ))
+    points = tuple(results[r] for r in sorted(results))
     return Forecast(len(hypotheses.states), hypotheses.examined, hypotheses.exhaustive, horizon,
-                    tuple(points), (
+                    points, (
                         "Selected hypotheses match current relay readings and public meters, not necessarily every historical reading.",
                         "Only already disclosed events are simulated; undisclosed future events are unknown.",
                         "The proposed batch is applied once; subsequent projected rounds pass.",
