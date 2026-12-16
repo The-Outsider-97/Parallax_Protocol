@@ -37,6 +37,8 @@ class ForecastPoint:
     # Public predicted readings, in canonical relay order. Each item contains
     # relay ID, min/max reported strain, min/max reported load.
     readings: tuple[tuple[str, int, int, int, int], ...]
+    collapse_samples: int
+    victory_samples: int
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,7 @@ def _accumulate(point: ForecastPoint | None, result: RoundDynamics,
             (result.offline, result.offline), (result.delivered, result.delivered),
             demand, terminal,
             tuple((r.id, r.strain, r.strain, r.load, r.load) for r in result.readings),
+            int(result.outcome == "collapse"), int(result.outcome == "victory"),
         )
     reports = tuple(
         (rid, *_extend((lo_s, hi_s), r.strain), *_extend((lo_l, hi_l), r.load))
@@ -163,6 +166,8 @@ def _accumulate(point: ForecastPoint | None, result: RoundDynamics,
         _extend(point.offline_range, result.offline),
         _extend(point.delivered_range, result.delivered),
         demand, point.terminal_samples + terminal, reports,
+        point.collapse_samples + int(result.outcome == "collapse"),
+        point.victory_samples + int(result.outcome == "victory"),
     )
 
 
