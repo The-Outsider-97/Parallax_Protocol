@@ -122,7 +122,8 @@ def select(obs: Observation, pool: tuple[tuple[Action, ...], ...], *,
                                 projection.search_nodes, score)
         if best is None or result.score > best.score:
             best = result
-    assert best is not None
+    if best is None:
+        raise InvalidActionError("No candidate was evaluated.")
     return best
 
 

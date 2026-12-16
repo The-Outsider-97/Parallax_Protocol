@@ -161,16 +161,18 @@ class SLAIController:
     def _stop(self, *, graceful: bool = False) -> None:
         transport, self._transport = self._transport, None
         self._closed = True
-        if transport is not None:
-            try:
-                transport.close(graceful=graceful)
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
-            finally:
-                self._diagnostics = transport.diagnostic_tail()
-        staging, self._staging = self._staging, None
-        if staging is not None:
-            staging.cleanup()
+        try:
+            if transport is not None:
+                try:
+                    transport.close(graceful=graceful)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ControllerExecutionError("SLAI worker could not be reaped.") from exc
+                finally:
+                    self._diagnostics = transport.diagnostic_tail()
+        finally:
+            staging, self._staging = self._staging, None
+            if staging is not None:
+                staging.cleanup()
 
     def close(self) -> None:
         with self._lock:
