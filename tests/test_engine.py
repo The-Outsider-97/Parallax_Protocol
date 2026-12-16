@@ -1,0 +1,379 @@
+"""Core v1 regression fixtures; exercises real resolver and shared SLAI loader.
+
+Test scenarios are deliberately small perturbations of the validated shipped
+scenario, not runtime fallback data. All test assertions use public or trusted
+contracts as appropriate.
+"""
+from __future__ import annotations
+
+import itertools
+import unittest
+from dataclasses import replace
+
+from core.actions import apply_batch, validate_batch
+from core.network import delivered_service
+from core.observation import observation_digest
+from core.rules import (
+    begin_round, commit_batch, compare_missions, legal_intents, new_game,
+    objectives, observe, ranking_key, resolve_round, step,
+)
+from core.scenario import load_scenario, load_scenarios, parse_scenario, parse_tuning
+from core.state import (
+    Action, Event, Resources, ZERO, assert_invariants, state_digest, to_primitive,
+)
+from services.forecast import build_hypotheses, forecast
+from services.match import MissionSession
+from services.replay import build_debrief, build_replay, restore_replay
+from utils.config_loader import load_global_config
+from utils.pp_errors import (
+    InvalidActionError, MatchStateError, ObservationAccessError,
+    ReplayIntegrityError, ResourceConflictError, ScenarioValidationError,
+    StateInvariantError,
+)
+from utils.pp_helpers import canonical_json_bytes, decode_json
+
+
+def relay(state, rid):
+    return next(r for r in state.relays if r.id == rid)
+
+
+def changed(scenario, rid, **changes):
+    return replace(scenario, relays=tuple(replace(r, **changes) if r.id == rid else r
+                                         for r in scenario.relays))
+
+
+def event(id, round_no, kind, target, destination, amount, phase="post_commit", reveal=None):
+    return Event(id, round_no, round_no if reveal is None else reveal, phase, kind,
+                 target, destination, amount, id)
+
+
+class EngineFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scenario = load_scenario("kappa-01")
+
+    def fresh(self, scenario=None):
+        return new_game(self.scenario if scenario is None else scenario)
+
+
+class ScenarioTests(EngineFixture):
+    def test_real_configuration(self):
+        self.assertIn(self.scenario, load_scenarios())
+        s = self.fresh()
+        o = observe(s)
+        self.assertEqual((o.round, o.last_completed, o.rounds, o.phase), (1, 0, 12, "planning"))
+        self.assertEqual((o.assigned_meter, o.delivered, o.discrepancy, o.slots), (33, 33, 2, 3))
+        self.assertEqual(o.demand_schedule[-1], 26)
+        self.assertEqual(s.resources, Resources(50, 18, 12))
+        self.assertEqual(len(s.scenario.events), 3)
+        self.assertEqual(o.events, ())
+        self.assertIs(begin_round(s), s)
+
+    def test_bad_tuning_and_scenario(self):
+        raw = load_global_config()
+        t = raw["tuning"]
+        for delta in ({"damage_divisor": 0}, {"offline_at": 55},
+                      {"quantize": 7}, {"repair_strain": 60}, {"base_start": True},
+                      {"ghost_load_drop": 21}, {"unknown_key": 1}):
+            with self.subTest(delta=delta), self.assertRaises(ScenarioValidationError):
+                parse_tuning({**t, **delta})
+        original = raw["scenarios"][0]
+        for delta in (
+            {"relays": original["relays"] + [original["relays"][0]]},
+            {"trunks": original["trunks"] + [original["trunks"][0]]},
+            {"demand": [20]},
+            {"collapse_offline": 0},
+            {"events": [{**original["events"][0], "reveal_phase": "post_commit"}]},
+            {"relays": [{**original["relays"][0], "load": True}] + original["relays"][1:]},
+        ):
+            with self.subTest(delta=delta), self.assertRaises(ScenarioValidationError):
+                parse_scenario({**original, **delta}, self.scenario.tuning)
+
+    def test_canonical_scenario_order(self):
+        raw = load_global_config()["scenarios"][0]
+        reordered = {**raw, **{k: list(reversed(raw[k])) for k in ("relays", "trunks", "factions", "events")}}
+        self.assertEqual(parse_scenario(reordered, self.scenario.tuning), self.scenario)
+
+
+class BatchTests(EngineFixture):
+    def test_invalid_requests_are_atomic(self):
+        s = self.fresh()
+        token = state_digest(s)
+        invalid = (
+            [Action("unknown")],
+            [Action("reserve", "A2")],
+            [Action("reserve"), Action("reserve")],
+            [Action("negotiate", "nonexistent")],
+            [Action("reroute", "A2", "A2")],
+            [Action("reroute", "A2", "D3")],
+            [Action("repair", "C4")],
+            [Action("shed", "A2"), Action("reroute", "A2", "B1")],
+            [{"kind": "audit", "target": "A2", "extra": 1}],
+            [{"kind": "audit", "target": []}],
+        )
+        for batch in invalid:
+            with self.subTest(batch=batch), self.assertRaises(InvalidActionError):
+                commit_batch(s, batch)
+            self.assertEqual(state_digest(s), token)
+        with self.assertRaises(ResourceConflictError):
+            commit_batch(s, [Action("hard_reset", r) for r in ("A2", "B1", "C4")])
+        with self.assertRaises(ResourceConflictError):
+            commit_batch(s, [Action("stabilize", r) for r in ("A2", "B1", "C4", "D3")])
+        self.assertEqual(state_digest(s), token)
+
+    def test_permutation_and_stale_commitment(self):
+        s = self.fresh()
+        actions = (Action("audit", "C4"), Action("stabilize", "C4"), Action("reserve"))
+        states = [step(s, batch) for batch in itertools.permutations(actions)]
+        self.assertTrue(all(x == states[0] for x in states))
+        self.assertEqual(len({state_digest(x) for x in states}), 1)
+        batch = commit_batch(s, actions)
+        with self.assertRaises(MatchStateError):
+            resolve_round(s, replace(batch, cost=ZERO))
+        with self.assertRaises(MatchStateError):
+            resolve_round(states[0], batch)
+        with self.assertRaises(MatchStateError):
+            resolve_round(begin_round(states[0]), batch)
+
+    def test_calibrated_stabilize_and_audit(self):
+        s = self.fresh()
+        t = s.scenario.tuning
+        batch = commit_batch(s, [Action("stabilize", "C4"), Action("audit", "C4")])
+        d = apply_batch(s.relays, s.trunks, batch.actions, t, s.round)
+        c4 = next(r for r in d.relays if r.id == "C4")
+        self.assertEqual((c4.strain, c4.integrity, c4.audit_until), (44, 70, 3))
+        after = resolve_round(s, batch)
+        view = next(r for r in observe(after).relays if r.id == "C4")
+        self.assertTrue(view.verified)
+        self.assertEqual((view.strain, view.load), (relay(after, "C4").strain, relay(after, "C4").load))
+        self.assertEqual(observe(after).discrepancy, 0)
+        for expected in (2, 3):
+            s = begin_round(after)
+            self.assertEqual(s.round, expected)
+            self.assertTrue(next(r for r in observe(s).relays if r.id == "C4").verified)
+            after = step(s, [Action("stabilize", "C4")])
+        s = begin_round(after)
+        self.assertIsNone(relay(s, "C4").audit_until)
+        self.assertFalse(next(r for r in observe(s).relays if r.id == "C4").verified)
+
+    def test_contained_reset_and_overhaul(self):
+        s = self.fresh()
+        t = s.scenario.tuning
+        plain = apply_batch(s.relays, s.trunks, (Action("hard_reset", "C4"),), t, 1)
+        combo = apply_batch(s.relays, s.trunks,
+                            (Action("hard_reset", "C4"), Action("quarantine", "C4")), t, 1)
+        a = {r.id: r for r in plain.relays}
+        b = {r.id: r for r in combo.relays}
+        self.assertEqual((a["B1"].strain, a["D3"].strain), (22, 24))
+        self.assertEqual((b["B1"].strain, b["D3"].strain), (14, 18))
+        self.assertEqual((b["C4"].strain, b["C4"].integrity, b["C4"].quarantine_until), (30, 52, 2))
+        self.assertEqual(delivered_service(combo.relays, t, 1), 31)
+        fixed = apply_batch(s.relays, s.trunks, (Action("overhaul", "B1"),), t, 1)
+        b1 = next(r for r in fixed.relays if r.id == "B1")
+        self.assertEqual((b1.integrity, b1.strain), (100, 20))
+        self.assertEqual(next(e.integrity for e in fixed.trunks if e.key == ("A2", "B1")), 90)
+
+    def test_verified_briefing(self):
+        s = self.fresh()
+        # A low-discrepancy scenario keeps the Meridian preference rate equal;
+        # the additional gain is exactly the briefing bonus plus audit drift.
+        calm = changed(self.scenario, "C4", strain=40, compromised=False)
+        s = self.fresh(calm)
+        one = step(s, [Action("negotiate", "meridian")])
+        two = step(s, [Action("negotiate", "meridian"), Action("audit", "C4")])
+        trust = lambda x: next(f.trust for f in x.factions if f.id == "meridian")
+        self.assertEqual(trust(two) - trust(one), s.scenario.tuning.briefing_bonus + s.scenario.tuning.meridian_verified_bonus)
+
+
+class NetworkTests(EngineFixture):
+    def test_shared_destination_capacity(self):
+        s = self.fresh(changed(self.scenario, "B1", load=10))
+        actions = (Action("reroute", "A2", "B1"), Action("reroute", "C4", "B1"))
+        result = step(s, actions)
+        self.assertEqual(result, step(s, tuple(reversed(actions))))
+        self.assertEqual([x.amount for x in result.history[-1].actions], [1, 1])
+        self.assertEqual(relay(result, "B1").load, 12)
+        self.assertEqual(sum(r.load for r in result.relays) + result.unserved, s.scenario.initial_workload)
+
+    def test_hidden_full_destination_is_not_an_oracle(self):
+        s = self.fresh(changed(self.scenario, "C4", load=12))
+        action = Action("reroute", "B1", "C4")
+        self.assertIn(action, legal_intents(observe(s)))
+        after = step(s, [action])
+        item = after.history[-1].actions[0]
+        self.assertEqual((item.status, item.amount), ("no_effect", 0))
+        self.assertEqual(after.gross_spent.bandwidth, 6)
+        assert_invariants(after)
+
+    def test_shed_and_failure_conserve_load(self):
+        s = self.fresh(changed(self.scenario, "A2", strain=84, compromised=True))
+        after = step(s, [Action("shed", "B1")])
+        self.assertTrue(relay(after, "A2").offline)
+        self.assertEqual((relay(after, "A2").load, after.unserved, after.shed), (0, 6, 4))
+        self.assertEqual(sum(r.load for r in after.relays) + after.unserved + after.shed,
+                         s.scenario.initial_workload)
+
+    def test_recovery_and_reserve_at_planning_boundary(self):
+        scenario = changed(self.scenario, "C4", strain=100, load=0, compromised=False, offline=True)
+        scenario = replace(scenario, initial_unserved=7)
+        s = self.fresh(scenario)
+        after = step(s, [Action("repair", "C4"), Action("reserve")])
+        self.assertEqual((relay(after, "C4").repair_due, after.reserve_due), (3, 2))
+        s2 = begin_round(after)
+        self.assertEqual(s2.start_effects.reserve_credited,
+                         min(scenario.tuning.reserve_energy, scenario.tuning.caps.energy - after.resources.energy))
+        self.assertTrue(relay(s2, "C4").offline)
+        self.assertIs(begin_round(s2), s2)
+        s3 = begin_round(step(s2, ()))
+        self.assertEqual((relay(s3, "C4").offline, relay(s3, "C4").load, s3.unserved), (False, 2, 5))
+        self.assertEqual(s3.start_effects.recovered, (("C4", 2),))
+        self.assertIsNone(relay(s3, "C4").repair_due)
+
+    def test_event_disclosure_and_trunk_resolution(self):
+        shock = event("shock", 1, "trunk", "B1", "C4", -90)
+        s = self.fresh(replace(self.scenario, events=(shock,)))
+        self.assertEqual(observe(s).events, ())
+        action = Action("reroute", "B1", "C4")
+        result = step(s, [action])
+        self.assertEqual(result.history[-1].actions[0].amount, 0)
+        self.assertEqual(next(e.integrity for e in result.trunks if e.key == ("B1", "C4")), 0)
+        self.assertEqual(observe(result).events, (shock,))
+        self.assertEqual(len(result.history[-1].events), 1)
+        next_round = step(begin_round(result), ())
+        self.assertEqual(next_round.history[-1].events, ())
+
+    def test_workload_events_and_invariant_rejection(self):
+        arrivals = (event("arrival", 1, "workload", None, None, 7),
+                    event("withdraw", 1, "workload", None, None, -9))
+        s = self.fresh(replace(self.scenario, events=arrivals))
+        after = step(s, ())
+        self.assertEqual((after.added, after.withdrawn, after.unserved), (7, 7, 0))
+        assert_invariants(after)
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(after, unserved=1))
+        with self.assertRaises(StateInvariantError):
+            assert_invariants(replace(after, resources=ZERO))
+
+
+class InformationTests(EngineFixture):
+    def test_hidden_state_noninterference(self):
+        left = self.fresh()
+        alternate = changed(self.scenario, "C4", strain=50, load=5, compromised=False)
+        alternate = changed(alternate, "E2", strain=65, load=8, compromised=True)
+        alternate = replace(alternate, events=tuple(
+            replace(e, text="Different private surprise", amount=37) if e.id == "cascade-pulse" else e
+            for e in alternate.events))
+        right = self.fresh(alternate)
+        self.assertNotEqual(state_digest(left), state_digest(right))
+        a, b = observe(left), observe(right)
+        self.assertEqual(a, b)
+        self.assertEqual(observation_digest(a), observation_digest(b))
+        self.assertEqual(legal_intents(a), legal_intents(b))
+        self.assertEqual(validate_batch(a, [Action("audit", "C4")]),
+                         validate_batch(b, [Action("audit", "C4")]))
+        self.assertEqual(forecast(a, horizon=2, max_hypotheses=8),
+                         forecast(b, horizon=2, max_hypotheses=8))
+
+    def test_public_alert_persists(self):
+        s = self.fresh()
+        for _ in range(2):
+            s = begin_round(step(s, ()))
+        self.assertEqual(s.round, 3)
+        self.assertEqual([e.id for e in observe(s).events], ["solar-flare"])
+        self.assertNotIn("cascade-pulse", [e.id for e in observe(s).events])
+        s = begin_round(step(s, [Action("hard_reset", "C4")]))
+        self.assertIn("solar-flare", [e.id for e in observe(s).events])
+
+    def test_forecast_exact_when_snapshot_identifiable(self):
+        scenario = replace(self.scenario, relays=tuple(replace(r, strain=20, compromised=False)
+                                                       for r in self.scenario.relays), events=())
+        s = self.fresh(scenario)
+        s = replace(s, relays=tuple(replace(r, audit_until=1) for r in s.relays))
+        obs = observe(s)
+        hypotheses = build_hypotheses(obs, max_hypotheses=8)
+        self.assertTrue(hypotheses.exhaustive)
+        self.assertEqual(len(hypotheses.states), 1)
+        plan = (Action("stabilize", "A2"),)
+        expected = step(s, plan).history[-1]
+        projection = forecast(obs, plan, horizon=1, max_hypotheses=8)
+        self.assertEqual(projection.points[0].stability_range, (expected.stability, expected.stability))
+        self.assertEqual(projection.points[0].delivered_range, (expected.delivered, expected.delivered))
+        self.assertEqual(projection.points[0].offline_range, (expected.offline, expected.offline))
+
+    def test_forecast_budget_no_fabricated_projection(self):
+        obs = observe(self.fresh())
+        with self.assertRaises(InvalidActionError):
+            forecast(obs, horizon=1, max_hypotheses=1, node_budget=1)
+
+
+class LifecycleTests(EngineFixture):
+    def test_terminal_ranking_and_objectives(self):
+        scenario = replace(self.scenario, rounds=1, demand=(33,), events=(),
+                           relays=tuple(replace(r, strain=0, integrity=100, compromised=False)
+                                        for r in self.scenario.relays))
+        victory = step(self.fresh(scenario), ())
+        incomplete = step(self.fresh(scenario), [Action("shed", "A2")])
+        self.assertEqual((victory.outcome, incomplete.outcome), ("victory", "complete"))
+        self.assertEqual(compare_missions(victory, incomplete), 1)
+        self.assertEqual(compare_missions(victory, victory), 0)
+        self.assertEqual(victory.last_completed, victory.round)
+        self.assertEqual(objectives(victory)[2:], ("met", "met"))
+        self.assertGreater(ranking_key(victory), ranking_key(incomplete))
+        with self.assertRaises(MatchStateError):
+            begin_round(victory)
+        with self.assertRaises(MatchStateError):
+            step(victory, ())
+        self.assertEqual(len(build_debrief(victory)["frames"]), 1)
+
+    def test_early_collapse(self):
+        scenario = replace(self.scenario, relays=tuple(replace(r, strain=84, compromised=True)
+                                                       for r in self.scenario.relays))
+        result = step(self.fresh(scenario), ())
+        self.assertEqual((result.phase, result.outcome, result.last_completed), ("terminal", "collapse", 1))
+        self.assertEqual(result.unserved, scenario.initial_workload)
+        self.assertEqual(result.cumulative_service, 0)
+
+    def test_replay_roundtrip_and_tamper(self):
+        s = self.fresh()
+        after = step(s, [Action("audit", "C4"), Action("reserve")])
+        for state in (s, after, begin_round(after)):
+            self.assertEqual(restore_replay(build_replay(state)), state)
+        raw = build_replay(after)
+        doc = decode_json(raw)
+        doc["rounds"][0]["digest"] = "0" * 64
+        with self.assertRaises(ReplayIntegrityError):
+            restore_replay(canonical_json_bytes(doc))
+        doc = decode_json(raw)
+        doc["rounds"][0]["actions"] = []
+        with self.assertRaises(ReplayIntegrityError):
+            restore_replay(canonical_json_bytes(doc))
+        with self.assertRaises(ReplayIntegrityError):
+            restore_replay(b'{"x":1,"x":2}')
+
+    def test_session_commit_revision_and_authorization(self):
+        session = MissionSession("mission-1", "operator", self.scenario)
+        view = session.view("mission-1", "operator")
+        with self.assertRaises(ObservationAccessError):
+            session.view("mission-1", "intruder")
+        with self.assertRaises(MatchStateError):
+            session.commit("mission-1", "operator", 0, "stale", [])
+        locked = session.commit("mission-1", "operator", view.revision, view.observation_token,
+                                [Action("stabilize", "C4")])
+        self.assertTrue(locked.committed)
+        self.assertEqual(locked.legal_actions, ())
+        with self.assertRaises(MatchStateError):
+            session.trusted_checkpoint()
+        with self.assertRaises(MatchStateError):
+            session.resolve("mission-1", "operator", view.revision)
+        review = session.resolve("mission-1", "operator", locked.revision)
+        self.assertFalse(review.committed)
+        self.assertEqual(review.observation.phase, "review")
+        with self.assertRaises(MatchStateError):
+            session.resolve("mission-1", "operator", locked.revision)
+        next_view = session.advance("mission-1", "operator", review.revision)
+        restored = MissionSession.restore("mission-2", "operator", session.trusted_checkpoint())
+        self.assertEqual(restored.view("mission-2", "operator").observation, next_view.observation)
+
+
+if __name__ == "__main__":
+    unittest.main()

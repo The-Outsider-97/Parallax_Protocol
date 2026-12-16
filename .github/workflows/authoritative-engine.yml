@@ -1,0 +1,47 @@
+name: Authoritative engine
+
+on:
+  push:
+    branches:
+      - main
+      - implement/authoritative-engine
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout Parallax
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout compatible SLAI foundation
+        uses: actions/checkout@v4
+        with:
+          repository: The-Outsider-97/SLAI
+          ref: c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e
+          path: .slai-dependency
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install YAML dependency
+        run: python -m pip install PyYAML==6.0.2
+      - name: Compile and run regression tests against real SLAI
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.slai-dependency
+        run: |
+          python -m compileall -q core services utils tests
+          python -m unittest discover -s tests -p 'test_*.py' -v

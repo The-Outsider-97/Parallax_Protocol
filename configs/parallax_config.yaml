@@ -1,1 +1,127 @@
-
+# Versioned candidate gameplay profile. No release balance claim.
+# Pressure 3 and damage divisor 15 are experimental starting points from the
+# earlier prototype sweep; revised core semantics require new validation.
+schema_version: 1
+rules_version: pp-core-1
+tuning:
+  base_start: 1
+  base_ramp_every: 3
+  pressure_gain: 3
+  load_divisor: 3
+  compromised_growth: 4
+  damage_divisor: 15
+  damage_cap: 12
+  degrading_at: 30
+  compromised_at: 55
+  recovered_at: 45
+  offline_at: 85
+  quantize: 10
+  ghost_cap: 50
+  ghost_load_drop: 2
+  min_source_load: 1
+  route_min_integrity: 40
+  reset_min_integrity: 40
+  stabilize_energy: 12
+  stabilize_strain: 18
+  stabilize_wear: 2
+  calibrated_strain: 22
+  reset_energy: 22
+  reset_strain: 36
+  reset_wear: 18
+  reset_splash: 9
+  overhaul_energy: 6
+  overhaul_credits: 10
+  overhaul_integrity: 16
+  overhaul_edge: 10
+  overhaul_strain: 6
+  repair_energy: 30
+  repair_delay: 2
+  repair_strain: 50
+  repair_integrity: 70
+  repair_load: 2
+  reroute_bandwidth: 6
+  reroute_load: 3
+  shed_load: 4
+  shed_trust: 2
+  quarantine_bandwidth: 6
+  quarantine_rounds: 2
+  quarantine_service: 2
+  audit_bandwidth: 5
+  audit_rounds: 2
+  negotiate_credits: 10
+  negotiate_high_pct: 35
+  negotiate_low_pct: 15
+  briefing_bonus: 4
+  reserve_energy: 16
+  reserve_trust: 4
+  reset_helios_trust: 3
+  helios_offline_penalty: 4
+  helios_stable_bonus: 2
+  verdant_shortfall_rate: 2
+  verdant_shortfall_cap: 8
+  meridian_discrepancy_penalty: 2
+  meridian_verified_bonus: 1
+  slot_trust_threshold: 60
+  hostile_trust: 15
+  victory_stability: 60
+  streak_stability: 65
+  streak_rounds: 4
+  income:
+    energy: 18
+    bandwidth: 9
+    credits: 4
+  caps:
+    energy: 100
+    bandwidth: 30
+    credits: 40
+  cost_weights:
+    energy: 1
+    bandwidth: 1
+    credits: 1
+scenarios:
+  - id: kappa-01
+    title: "Sector Kappa — Critical Surge"
+    rounds: 12
+    relays:
+      - {"id":"A2","capacity":12,"strain":40,"load":6,"integrity":90,"offline":false,"compromised":false}
+      - {"id":"B1","capacity":12,"strain":14,"load":5,"integrity":95,"offline":false,"compromised":false}
+      - {"id":"C4","capacity":12,"strain":66,"load":7,"integrity":70,"offline":false,"compromised":true}
+      - {"id":"D3","capacity":12,"strain":18,"load":4,"integrity":88,"offline":false,"compromised":false}
+      - {"id":"E2","capacity":12,"strain":50,"load":6,"integrity":80,"offline":false,"compromised":false}
+      - {"id":"F6","capacity":12,"strain":24,"load":5,"integrity":92,"offline":false,"compromised":false}
+    trunks:
+      - {"a":"A2","b":"B1","integrity":80}
+      - {"a":"B1","b":"C4","integrity":90}
+      - {"a":"C4","b":"D3","integrity":70}
+      - {"a":"D3","b":"E2","integrity":85}
+      - {"a":"E2","b":"F6","integrity":60}
+      - {"a":"F6","b":"A2","integrity":75}
+    factions:
+      - {"id":"helios","trust":62,"leverage_threshold":70,"leverage":{"energy":5,"bandwidth":0,"credits":0}}
+      - {"id":"meridian","trust":70,"leverage_threshold":75,"leverage":{"energy":0,"bandwidth":0,"credits":4}}
+      - {"id":"verdant","trust":48,"leverage_threshold":65,"leverage":{"energy":0,"bandwidth":2,"credits":0}}
+    events:
+      - {"id":"solar-flare","round":5,"reveal_round":3,"reveal_phase":"pre_commit","kind":"strain","target":"E2","destination":null,"amount":14,"text":"Solar flare: E2 will absorb 14 strain."}
+      - {"id":"trunk-degradation","round":8,"reveal_round":6,"reveal_phase":"pre_commit","kind":"trunk","target":"B1","destination":"C4","amount":-25,"text":"B1–C4 trunk degradation: integrity decreases by 25."}
+      - {"id":"cascade-pulse","round":11,"reveal_round":11,"reveal_phase":"post_commit","kind":"strain","target":"D3","destination":null,"amount":20,"text":"Unexpected cascade pulse: D3 absorbs 20 strain."}
+    demand:
+      - 20
+      - 21
+      - 21
+      - 22
+      - 22
+      - 23
+      - 23
+      - 24
+      - 24
+      - 25
+      - 25
+      - 26
+    resources:
+      energy: 50
+      bandwidth: 18
+      credits: 12
+    initial_unserved: 0
+    base_slots: 2
+    max_slots: 3
+    collapse_offline: 4

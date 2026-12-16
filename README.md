@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental, self-contained browser prototype at [`src/client/index.html`](src/client/index.html), with a Python/TypeScript scaffold and foundational utility modules. The normative target described here is not a claim that the Python engine, controllers, competitive modes, or balance are implemented. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay and in-process mission sessions. Controller integration, production transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). The user guide is reserved at `docs/USER_GUIDE.md` and is not yet populated.
 
@@ -634,7 +634,7 @@ SvS provides comparative training and self-play data; NvS measures performance a
 
 ## 15. Technical architecture
 
-This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype is the only currently runnable game; most other application modules are scaffolds. The authoritative Python engine is the target architecture, not a second functioning implementation.
+This is the actual repository layout, with comments identifying intended responsibilities. The HTML prototype remains independently runnable. The authoritative Python core is implemented for headless missions; the client, API and external controllers are not connected to it. Its rules version differs intentionally from the browser prototype.
 
 ```text
 Parallax_Protocol/
@@ -684,7 +684,7 @@ Parallax_Protocol/
 └── README.md
 ```
 
-The Python entry point for gameplay must be `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established.
+The Python entry point for gameplay is `core/rules.py`. Supporting modules own focused mechanics; controllers and clients must not duplicate validation or resolution. The browser prototype remains a design reference until the authoritative engine and conformance tests exist. The TypeScript client is a scaffold, not an installed/buildable client; no package manifest or build pipeline is currently established.
 
 ### 15.1 Shared SLAI infrastructure
 
@@ -697,13 +697,13 @@ The reference implementation for these utilities is the maintained SLAI branch *
 | `utils/config_loader.py` | Default YAML path and agent-compatible facade | `src.utils.configuration.ConfigBinding`, `bind_config`, `logs.logger.get_logger` |
 | `utils/model_loader.py` | Versioned local manifest, exact artifact selection, size/digest checks, immutable verified bytes | Parallax helper and error modules; standard library |
 
-Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. No installed backend, live SLAI controller or standalone Python runtime is claimed.
+Do not create a second YAML cache, generic application-error hierarchy, storage backend, logging framework or agent orchestration layer. The Python utilities expect a compatible SLAI checkout on the import path. They do not require SLAI to run the HTML prototype. No installed API backend or live SLAI controller is claimed.
 
 ### 15.2 Configuration contract
 
 The default path is `configs/parallax_config.yaml`, resolved relative to the utility module rather than the current working directory. The facade exposes the same API as the Control and Prediction subsystem loaders: `resolve_config_path`, `load_global_config`, `reload_config`, `clear_config_cache`, `get_config_cache_info`, and `get_config_section`.
 
-The canonical repository owns safe YAML parsing, duplicate-key checks, cache freshness and defensive copying. Native configuration exceptions are preserved; domain-specific required fields and ranges are validated by their owners. No fallback parser or hidden default values are introduced. The YAML is currently a placeholder, so the shared loader can return only bookkeeping metadata; this is not a complete or valid game configuration. Populate the configuration schema as the rules are implemented.
+The canonical repository owns safe YAML parsing, duplicate-key checks, cache freshness and defensive copying. Native configuration exceptions are preserved; domain-specific required fields and ranges are validated by their owners. No fallback parser or hidden default values are introduced. The YAML now contains an explicit version-1 tuning profile and the Sector Kappa scenario. `core/scenario.py` validates every required field, domain, event, graph, resource cap and cross-field constraint before freezing immutable records. Missing or unsupported definitions fail rather than falling back to defaults.
 
 At match creation, validate and freeze the effective rules/scenario/controller values. Exclude machine-local bookkeeping such as `__config_path__` from replay identity. Never allow cache refresh or administrative reload to change a match already in progress.
 
@@ -809,15 +809,22 @@ Measure headless simulation throughput, observation and forecast costs, controll
 
 | Component | Current repository status |
 | --- | --- |
-| `src/client/index.html` | Playable six-relay, twelve-round Sector Kappa prototype with eight original actions, three resources, three factions, simultaneous propagation, telemetry, forecasts, a debrief and four-policy self-check harness. Known information, conservation, legality and balance defects remain. |
-| `core/`, `controllers/`, `services/`, `api/`, `app/` | Python scaffold; no authoritative Python gameplay engine, live SLAI match orchestration or functioning API. |
-| `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no TypeScript application/build established. |
-| `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader; independent from gameplay implementation. |
-| `configs/parallax_config.yaml`, `models/manifest.json`, `data/tactics.json` | Placeholder data; no validated runtime game settings, model or tactics inventory. |
+| `src/client/index.html` | Legacy playable six-relay prototype with eight original actions. Its known information, conservation, legality and balance defects are not repaired by adding the Python core. |
+| `core/` | Versioned immutable Python state, strict scenario schema, resource economy, ten operations and three combinations, integer propagation, hidden telemetry, event timing, faction support, outcomes and ranking. Runtime verification and balance remain release gates. |
+| `services/forecast.py` | Bounded deterministic hypotheses from current observations and public meters, projected through the same transition kernel as real rounds. Selected-hypothesis ranges, not exhaustive historical inference or probability estimates. |
+| `services/replay.py` | Private replay/checkpoint restoration by re-executing every accepted batch and verifying digests; terminal historical debrief reconstruction. |
+| `services/match.py` | In-process single-mission host primitive with owner, revision, observation token, immutable commitment and guarded transitions. Not network authentication, durable storage or Parallel Operations orchestration. |
+| `controllers/`, `services/evaluation.py`, `api/`, `app/` | Reserved interfaces; NPC/SLAI orchestration, evaluation harness and API remain to be implemented. |
+| `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
+| `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
+| `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
+| `models/manifest.json`, `data/tactics.json` | Reserved data files; no trained policy or tactics inventory claimed. |
 | `docs/` | Research register and 18 existing academic PDFs; user guide reserved. |
-| PvN, PvS, NvS, SvS, PvP | Target modes, not currently playable integrations. |
+| PvN, PvS, NvS, SvS, PvP | Target competitive modes, not currently playable integrations. |
 
-The earlier supplied JavaScript patch proposes Quarantine, Overhaul, demand ramping, combinations and additional mechanics; these are not part of the current browser prototype. The normative target in this README remains the design specification. Neither the previous baseline audit nor utility implementation certifies scenario solvability, cross-platform determinism or production readiness.
+The initial Python core implements the target operation semantics rather than reproducing the browser's defects. Its candidate profile uses pressure gain 3 and damage divisor 15, informed by the earlier limited prototype sweep but not validated for the new engine. It also introduces explicit deterministic faction support: favored negotiations gain 35% of remaining trust and other negotiations 15%, before clipping and action/drift effects. Helios evaluates public estimated stability, Verdant service, and Meridian fresh discrepancy and audits. The resulting trust changes are intentional public measurements, not hidden-state oracle queries.
+
+The rules in [the engine contract](docs/ENGINE.md) specify v1 implementation decisions and exceptions to legacy behavior. This is not a claim of production readiness or tested scenario solvability.
 
 ### 18.2 Priority roadmap
 
@@ -844,7 +851,7 @@ python -m http.server 8000 --bind 127.0.0.1
 
 Open [http://127.0.0.1:8000/src/client/index.html](http://127.0.0.1:8000/src/client/index.html), or open the HTML file directly in a modern browser. Stop the local static server with Ctrl+C. This does not start a Python gameplay service. The browser prototype has **RUN SELF-CHECK** and **RESTART SCENARIO** controls; the self-check is a balance diagnostic, not proof of correctness.
 
-### 19.1 Python utility development
+### 19.1 Python engine development
 
 Use Python 3.10+ and an importable compatible SLAI checkout with its declared dependencies (including PyYAML) installed according to that checkout's instructions. For example, with Parallax as the working directory, add the SLAI repository root to the Python module search path before importing `utils`:
 
@@ -860,7 +867,32 @@ $env:PYTHONPATH = "C:\path\to\SLAI;$env:PYTHONPATH"
 python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The utility tests exercise shared-error inheritance, integer/canonical helpers, configuration binding and temporary model fixtures. They are not gameplay, integration or performance tests. There is no Parallax-specific dependency lockfile, Python launcher or deployment command yet; add verified commands when those components exist.
+The test suite includes the utility contracts and core regression fixtures for scenarios, operations, simultaneous allocation, event timing, conservation, public information noninterference, replay and mission-session revision guards. Run the tests before merging; passing these fixtures is not sufficient proof of balance, browser conformance or live SLAI integration. There is no Parallax-specific dependency lockfile or production deployment command yet; add verified commands when those components exist.
+
+### 19.2 Headless authoritative engine
+
+After making the compatible SLAI checkout importable as described above, use the actual Python engine:
+
+```python
+from core.scenario import load_scenario
+from core.rules import new_game, observe, legal_intents, step, begin_round
+from core.state import Action
+from services.forecast import forecast
+from services.replay import build_replay, restore_replay
+
+state = new_game(load_scenario("kappa-01"))
+public = observe(state)
+print(public.assigned_meter, public.discrepancy, public.slots)
+print(legal_intents(public))
+plan = (Action("audit", "C4"), Action("stabilize", "C4"))
+projection = forecast(public, plan, horizon=3)
+state = step(state, plan)
+state = restore_replay(build_replay(state))
+if state.phase == "review":
+    state = begin_round(state)
+```
+
+This example executes a real round and verifies a private replay checkpoint. Do not send `state` or replay bytes to a player/controller. The host should expose only the allowlisted observation and guarded session API. A scenario may terminate before the deadline. See [docs/ENGINE.md](docs/ENGINE.md) for precise v1 contracts, trust boundaries and verification commands.
 
 ## 20. Contributing and licensing
 
