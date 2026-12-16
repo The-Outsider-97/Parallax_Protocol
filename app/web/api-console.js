@@ -109,6 +109,7 @@ function buttons() {
   $("forecast").disabled = locked || !planning;
   $("commit").disabled = locked || !planning;
   $("resolve").disabled = locked || !view?.committed;
+  $("resolve-next").disabled = locked || !view?.committed;
   $("advance").disabled = locked || o?.phase !== "review";
   $("delete").disabled = locked || !view || view.committed;
   $("more").disabled = locked || nextFrame === null;
@@ -406,6 +407,17 @@ $("forecast").addEventListener("click",()=>run(async()=>{
 }));
 $("commit").addEventListener("click",()=>run(()=>mutate(current("commit"),"POST",{revision:view.revision,observation_token:view.observation_token,actions:draft})));
 $("resolve").addEventListener("click",()=>run(()=>mutate(current("resolve"),"POST",{revision:view.revision})));
+$("resolve-next").addEventListener("click",()=>run(async()=>{
+  if (!view?.committed) return;
+  const id = view.match_id, revision = view.revision;
+  await mutate(current("resolve"),"POST",{revision});
+  // Advance only the exact acknowledged review of this round. If either
+  // request is uncertain, existing pending-command recovery takes priority.
+  if (!pending && view?.match_id === id && view.revision === revision + 1 &&
+      view.observation.phase === "review") {
+    await mutate(current("advance"),"POST",{revision:view.revision});
+  }
+}));
 $("advance").addEventListener("click",()=>run(()=>mutate(current("advance"),"POST",{revision:view.revision})));
 $("more").addEventListener("click",()=>run(debrief));
 $("delete").addEventListener("click",()=>{if(confirm("Permanently delete this mission?"))run(()=>mutate(missionPath(view.match_id),"DELETE",{revision:view.revision,confirm:true}));});
