@@ -15,6 +15,8 @@ from applications.tools.errors import (
     DependencyMissing,
     Forbidden,
     NotFound,
+    LimitExceeded,
+    StartupError,
 )
 
 
@@ -108,6 +110,54 @@ class ControllerDependencyError(DependencyMissing, PPError):
     code = "pp_controller_dependency_missing"
 
 
+class APIRequestError(BadRequest, PPError):
+    """Malformed or unsupported public API request."""
+
+    code = "pp_api_request_invalid"
+
+
+class IdempotencyConflictError(Conflict, PPError):
+    """A command key was reused for a different request."""
+
+    code = "pp_idempotency_conflict"
+
+
+class MissionNotFoundError(NotFound, PPError):
+    """No mission exists with the requested identifier."""
+
+    code = "pp_mission_not_found"
+
+
+class MissionCapacityError(LimitExceeded, PPError):
+    """The configured number of stored missions has been reached."""
+
+    code = "pp_mission_capacity"
+
+
+class CheckpointIntegrityError(PPError):
+    """Stored mission identity, revision, receipt or checkpoint is inconsistent."""
+
+    code = "pp_checkpoint_integrity"
+
+
+class ApplicationStartupError(StartupError, PPError):
+    """Required application configuration or storage could not be initialized."""
+
+    code = "pp_startup_failed"
+
+
+class ApplicationClosedError(PPError):
+    """The application is shutting down or already closed."""
+
+    status, code = 503, "pp_application_closed"
+
+
+class ForecastBusyError(PPError):
+    """The bounded forecast worker capacity is currently occupied."""
+
+    status, code = 429, "pp_forecast_busy"
+
+
 __all__ = [
     "PPError",
     "ConfigurationError",
@@ -124,4 +174,12 @@ __all__ = [
     "ModelIntegrityError",
     "ModelCompatibilityError",
     "ControllerDependencyError",
+    "APIRequestError",
+    "IdempotencyConflictError",
+    "MissionNotFoundError",
+    "MissionCapacityError",
+    "CheckpointIntegrityError",
+    "ApplicationStartupError",
+    "ApplicationClosedError",
+    "ForecastBusyError",
 ]

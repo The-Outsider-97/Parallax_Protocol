@@ -12,7 +12,7 @@ from core.rules import begin_round, new_game, step, terminal_debrief
 from core.observation import observe
 from core.scenario import parse_scenario, parse_tuning
 from core.state import GameState, Scenario, RULES_VERSION, SCHEMA_VERSION, state_digest, to_primitive
-from utils.pp_errors import PPError, ReplayIntegrityError
+from utils.pp_errors import InvalidActionError, PPError, ReplayIntegrityError
 from utils.pp_helpers import canonical_json_bytes, decode_json
 
 MAX_REPLAY_BYTES = 16 << 20
@@ -102,15 +102,22 @@ def restore_replay(raw: bytes) -> GameState:
         raise ReplayIntegrityError("Replay could not be verified.") from exc
 
 
-def build_debrief(state: GameState) -> dict[str, Any]:
+def build_debrief(state: GameState, *, start_round: int = 1, limit: int | None = None) -> dict[str, Any]:
     """Authorized terminal review of actual and observable historical states.
 
     Reconstruct actual frames from the recorded actions instead of inventing
     hidden history. The caller must enforce terminal disclosure permissions.
     """
     summary = terminal_debrief(state)
+    if type(start_round) is not int or not 1 <= start_round <= state.last_completed + 1:
+        raise InvalidActionError("Debrief start round is outside the completed mission.")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise InvalidActionError("Debrief page limit must be positive.")
+    stop = state.last_completed + 1 if limit is None else min(state.last_completed + 1, start_round + limit)
     frames = []
     for before, after in _reconstruct(state):
+        if not start_round <= after.round < stop:
+            continue
         frames.append({
             "round": after.round,
             "planning_observation": to_primitive(observe(before)),
@@ -121,4 +128,6 @@ def build_debrief(state: GameState) -> dict[str, Any]:
             "true_stability": after.history[-1].stability,
             "resolved_observation": to_primitive(observe(after)),
         })
-    return {"summary": summary, "scenario_id": state.scenario.id, "frames": frames}
+    return {"summary": summary, "scenario_id": state.scenario.id, "frames": frames,
+            "total_frames": state.last_completed, "start_round": start_round,
+            "next_round": stop if stop <= state.last_completed else None}

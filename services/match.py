@@ -15,7 +15,7 @@ from core.observation import Observation, observe, observation_digest
 from core.rules import begin_round, commit_batch, new_game, resolve_round
 from core.state import Action, GameState, Scenario
 from services.replay import build_debrief, build_replay, restore_replay
-from utils.pp_errors import MatchStateError, ObservationAccessError
+from utils.pp_errors import CheckpointIntegrityError, MatchStateError, ObservationAccessError, PPError
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,17 @@ class MissionView:
     observation_token: str
     observation: Observation
     legal_actions: tuple[Action, ...]
+
+
+@dataclass(frozen=True)
+class SessionCheckpoint:
+    """Private snapshot for a durable host, including an unresolved lock."""
+
+    match_id: str
+    participant: str
+    revision: int
+    replay: bytes
+    pending_actions: tuple[Action, ...] | None
 
 
 class MissionSession:
@@ -54,6 +65,45 @@ class MissionSession:
         # A restore must use a fresh host-assigned match ID; no stale request
         # from a prior session should be routed to this restored instance.
         return session
+
+    @classmethod
+    def restore_snapshot(cls, snapshot: SessionCheckpoint) -> MissionSession:
+        """Restore the same identity and revision, including a committed batch.
+
+        Only the trusted persistent host may call this entry point. Unlike
+        restore(), it does not mint a fresh session or reset its revision.
+        """
+        try:
+            if type(snapshot) is not SessionCheckpoint or type(snapshot.revision) is not int:
+                raise CheckpointIntegrityError("Invalid stored session checkpoint.")
+            session = cls.restore(snapshot.match_id, snapshot.participant, snapshot.replay)
+            state = session._state
+            pending = snapshot.pending_actions
+            expected_revision = 3 * state.last_completed - int(state.phase != "planning")
+            if pending is not None:
+                if type(pending) is not tuple or state.phase != "planning":
+                    raise CheckpointIntegrityError("Invalid stored commitment.")
+                batch = commit_batch(state, pending)
+                if batch.actions != pending:
+                    raise CheckpointIntegrityError("Stored commitment is not canonical.")
+                session._batch = batch
+                expected_revision += 1
+            if snapshot.revision != expected_revision or snapshot.revision < 0:
+                raise CheckpointIntegrityError("Stored revision does not match the lifecycle.")
+            session._revision = snapshot.revision
+            return session
+        except CheckpointIntegrityError:
+            raise
+        except (PPError, ValueError, TypeError) as exc:
+            raise CheckpointIntegrityError("Stored mission could not be restored.") from exc
+
+    def trusted_snapshot(self) -> SessionCheckpoint:
+        """Durable host snapshot; pending empty batch differs from no lock."""
+        with self._lock:
+            return SessionCheckpoint(
+                self._match_id, self._participant, self._revision,
+                build_replay(self._state), None if self._batch is None else self._batch.actions,
+            )
 
     def _authorize(self, match_id: str, participant: str) -> None:
         if match_id != self._match_id or participant != self._participant:
@@ -114,6 +164,6 @@ class MissionSession:
                 raise MatchStateError("Resolve the committed batch before checkpointing.")
             return build_replay(self._state)
 
-    def trusted_debrief(self) -> dict[str, Any]:
+    def trusted_debrief(self, *, start_round: int = 1, limit: int | None = None) -> dict[str, Any]:
         with self._lock:
-            return build_debrief(self._state)
+            return build_debrief(self._state, start_round=start_round, limit=limit)
