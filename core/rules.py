@@ -21,7 +21,7 @@ from .state import (
     Action, ActionResult, Event, EventResult, Faction, GameState, Reading, Relay,
     Resources, RoundRecord, Scenario, StartEffects, Trunk, Tuning, ZERO,
     NO_START_EFFECTS, assert_invariants,
-    average_trust, scenario_digest, state_digest, true_stability,
+    average_trust, scenario_digest, state_digest, stability_total, true_stability,
 )
 
 
@@ -262,7 +262,7 @@ def ranking_key(state: GameState) -> tuple[int, ...]:
         raise MatchStateError("Only completed missions may be ranked.")
     return (
         {"collapse": 0, "complete": 1, "victory": 2}[state.outcome],
-        objectives(state).count("met"), state.cumulative_service, true_stability(state.relays),
+        objectives(state).count("met"), state.cumulative_service, stability_total(state.relays),
         sum(r.integrity for r in state.relays), sum(f.trust for f in state.factions),
         -state.gross_spent.weighted(state.scenario.tuning.cost_weights),
     )
