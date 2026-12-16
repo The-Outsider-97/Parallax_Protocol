@@ -290,8 +290,13 @@ def scenario_digest(scenario: Scenario) -> str:
                              "scenario": to_primitive(scenario)})
 
 
+def stability_total(relays: tuple[Relay, ...]) -> int:
+    """Exact stability numerator for comparisons within a frozen scenario."""
+    return sum(100 - (100 if r.offline else r.strain) for r in relays)
+
+
 def true_stability(relays: tuple[Relay, ...]) -> int:
-    return round_half_up(sum(100 - (100 if r.offline else r.strain) for r in relays), len(relays))
+    return round_half_up(stability_total(relays), len(relays))
 
 
 def average_trust(factions: tuple[Faction, ...]) -> int:
