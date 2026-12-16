@@ -12,7 +12,7 @@ import platform
 from statistics import median
 
 from controllers.npc import (
-    POLICY_VERSION as NPC_VERSION, highest_strain, combined, investigative, lookahead,
+    POLICY_VERSION as NPC_VERSION, highest_strain, reactive, combined, investigative, lookahead,
 )
 from controllers.protocol import SLAI_REVISION
 from controllers.search import SEARCH_VERSION, forecast_only
@@ -24,6 +24,7 @@ from utils.pp_errors import PPError, StateInvariantError
 
 BASELINES = {
     "highest-strain": (highest_strain, NPC_VERSION),
+    "reactive": (reactive, NPC_VERSION),
     "combined": (combined, NPC_VERSION),
     "investigative": (investigative, NPC_VERSION),
     "lookahead": (lookahead, NPC_VERSION),
@@ -57,7 +58,8 @@ def run_arm(scenario, arm: str, *, python: Path | None, checkout: Path | None,
                 run = evaluate(scenario, policy, policy_id=arm, policy_version=SLAI_VERSION, profile=True)
             expected = ("reasoning", "planning") if arm == "slai-full" else ("reasoning",)
             if (len(evidence) != run.result.completed_rounds
-                    or any(d.agents != expected for d in evidence)):
+                    or any(d.agents != expected or tuple(c.agent for c in d.calls) != expected
+                           for d in evidence)):
                 raise StateInvariantError("SLAI agent execution evidence is incomplete.")
         row = {"status": "completed", "repetition": repetition,
                "result": to_primitive(run.result), "timings_ns": dict(run.timings_ns)}
@@ -71,10 +73,15 @@ def run_arm(scenario, arm: str, *, python: Path | None, checkout: Path | None,
                 "worker_ms_max": max(d.worker_ms for d in evidence),
                 "search_ms_median": median(d.search_ms for d in evidence),
                 "search_ms_max": max(d.search_ms for d in evidence),
-                "agent_calls": {key: sum(key in d.agents for d in evidence) for key in expected},
-                "intent_matches": sum(
-                    bool(d.actions) if d.intent != "hold" else not d.actions for d in evidence
-                ),
+                "slai_revision": worker.revision,
+                "agent_calls": {key: sum(c.agent == key for d in evidence for c in d.calls)
+                                for key in expected},
+                "agent_elapsed_us": {
+                    key: {"median": median(c.elapsed_us for d in evidence for c in d.calls if c.agent == key),
+                          "max": max(c.elapsed_us for d in evidence for c in d.calls if c.agent == key)}
+                    for key in expected
+                },
+                "intent_matches": sum(d.intent_matched for d in evidence),
                 "decisions_evidence": [to_primitive(d) for d in evidence],
             }
         if output is not None:
@@ -178,8 +185,12 @@ def main(argv: list[str] | None = None) -> int:
             for arm in ("highest-strain", "forecast-only"))
         for s in advanced
     )
-    report = {"benchmark_version": 1, "rules_version": RULES_VERSION, "schema_version": SCHEMA_VERSION,
-              "slai_revision": SLAI_REVISION if any(arm in SLAI_ARMS for arm in arms) else None,
+    actual_revisions = sorted({row["agent_evidence"]["slai_revision"]
+                               for s in results for runs in s["arms"].values() for row in runs
+                               if "agent_evidence" in row})
+    report = {"benchmark_version": 2, "rules_version": RULES_VERSION, "schema_version": SCHEMA_VERSION,
+              "reviewed_latest_slai_revision": SLAI_REVISION,
+              "executed_slai_revisions": actual_revisions,
               "python": platform.python_version(), "system": platform.system(),
               "repeat": args.repeat, "all_completed": complete, "all_repeated_identically": repeatable,
               "advanced_strict_improvement_observed": improved, "scenarios": results,

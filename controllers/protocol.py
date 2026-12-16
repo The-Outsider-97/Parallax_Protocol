@@ -12,9 +12,14 @@ from utils.pp_helpers import (
     is_sha256_digest, require_object_fields,
 )
 
-VERSION = "pp-controller-1"
+VERSION = "pp-controller-2"
 MAX_FRAME = 128 * 1024
-SLAI_REVISION = "c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e"
+# Reviewed runtime candidates. Host verifies the exact clean checkout, then
+# the real integration gate establishes runtime compatibility for that revision.
+SLAI_REVISION = "c0205ede00679b7b19180d26098ee0f8b27a8b7e"
+SLAI_LEGACY_REVISION = "c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e"
+SLAI_ALLOWED_REVISIONS = frozenset({SLAI_REVISION, SLAI_LEGACY_REVISION})
+AGENT_OPERATIONS = {"reasoning": "forward_chaining", "planning": "decompose_task"}
 INTENTS = ("recover", "support", "investigate", "contain", "maintain", "hold")
 INTENT_KINDS = {
     "recover": frozenset({"repair"}),
@@ -27,7 +32,8 @@ INTENT_KINDS = {
 GRID_FACTS = frozenset({
     "discrepancy", "shortfall", "hostile", "scarce", "offline", "late",
 })
-RELAY_FACTS = frozenset({"unverified", "at_cap", "rising", "degrading", "offline", "disclosed_shock"})
+RELAY_FACTS = frozenset({"unverified", "at_cap", "rising", "degrading", "offline", "disclosed_shock",
+    "damaged", "loaded", "coupled_risk"})
 CONCLUSIONS = frozenset({"suspect", "pressure", "recover", "support", "investigate", "contain", "maintain"})
 ID = re.compile(r"[0-9a-f]{32}\Z")
 RELAY = re.compile(r"relay-(0|[1-9][0-9]?)\Z")
@@ -61,7 +67,7 @@ def validate_features(features: dict) -> dict:
     facts = features["facts"]
     intents = features["available_intents"]
     if (type(n) is not int or not 2 <= n <= 64
-            or type(facts) is not list or len(facts) > 6 + n * 6
+            or type(facts) is not list or len(facts) > len(GRID_FACTS) + n * len(RELAY_FACTS)
             or type(intents) is not list or not intents
             or any(type(x) is not str or x not in INTENTS for x in intents)
             or intents != [x for x in INTENTS if x in intents] or "hold" not in intents):
@@ -113,7 +119,7 @@ def response(value: dict, req: dict) -> dict:
         return value
     if value["status"] != "ok" or set(value) != keys | {"status", "result"}:
         raise ValueError("Invalid controller response.")
-    result = require_object_fields(value["result"], {"intent", "targets", "agents", "conclusions"})
+    result = require_object_fields(value["result"], {"intent", "targets", "agents", "conclusions", "calls"})
     expected = ["reasoning"] if req["mode"] == "reasoning" else ["reasoning", "planning"]
     if (result["agents"] != expected or result["intent"] not in req["features"]["available_intents"]
             or type(result["targets"]) is not list
@@ -123,4 +129,17 @@ def response(value: dict, req: dict) -> dict:
             or any(type(x) is not str or x not in CONCLUSIONS for x in result["conclusions"])
             or result["conclusions"] != sorted(set(result["conclusions"]))):
         raise ValueError("Invalid controller decision.")
+    supported = set(result["conclusions"]).intersection(req["features"]["available_intents"])
+    if (supported and result["intent"] not in supported
+            or not supported and result["intent"] != "hold"):
+        raise ValueError("Controller intent is not supported by its reported conclusions.")
+    calls = result["calls"]
+    if type(calls) is not list or len(calls) != len(expected):
+        raise ValueError("Controller call evidence is incomplete.")
+    for call, agent in zip(calls, expected, strict=True):
+        require_object_fields(call, {"agent", "operation", "elapsed_us"})
+        if (call["agent"] != agent or call["operation"] != AGENT_OPERATIONS[agent]
+                or type(call["elapsed_us"]) is not int
+                or not 0 <= call["elapsed_us"] <= 600_000_000):
+            raise ValueError("Invalid agent call evidence.")
     return value

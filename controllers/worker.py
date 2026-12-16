@@ -13,7 +13,7 @@ import traceback
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 3:
         return 2
     sys.stdout.flush()
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as output:
@@ -23,7 +23,7 @@ def main() -> int:
         root = Path(sys.argv[1]).resolve(strict=True)
         sys.path[:0] = [str(root), str(Path(__file__).resolve().parents[1])]
         from controllers.protocol import (
-            VERSION, SLAI_REVISION, INTENTS, frame, read_frame, request, binding,
+            VERSION, SLAI_ALLOWED_REVISIONS, AGENT_OPERATIONS, INTENTS, frame, read_frame, request, binding,
         )
         from applications.tools.agents import AgentHub, AgentSpec
 
@@ -33,7 +33,8 @@ def main() -> int:
         )
         hub = AgentHub(specs)
         mode = os.environ.get("PARALLAX_WORKER_MODE", "")
-        if mode not in ("reasoning", "full"):
+        revision = sys.argv[2]
+        if mode not in ("reasoning", "full") or revision not in SLAI_ALLOWED_REVISIONS:
             return 2
         try:
             reasoner = hub.require("reasoning")
@@ -53,7 +54,8 @@ def main() -> int:
                 for rid in relays:
                     if has(rid, "unverified") and has("grid", "discrepancy") and has(rid, "at_cap"):
                         emit(rid, "suspect")
-                    if has(rid, "degrading") and (has(rid, "rising") or has(rid, "disclosed_shock")):
+                    if has(rid, "degrading") and any(has(rid, p) for p in
+                            ("rising", "disclosed_shock", "damaged", "loaded", "coupled_risk")):
                         emit(rid, "pressure")
                 if any(has(rid, "suspect") for rid in relays):
                     emit("grid", "investigate")
@@ -86,7 +88,7 @@ def main() -> int:
             traceback.print_exc(file=sys.stderr)
             output.write(frame({"protocol": VERSION, "status": "error", "error": "dependency_missing"}))
             return 1
-        output.write(frame({"protocol": VERSION, "status": "ready", "revision": SLAI_REVISION,
+        output.write(frame({"protocol": VERSION, "status": "ready", "revision": revision,
                             "mode": mode, "agents": ["reasoning", "planning"] if planner else ["reasoning"]}))
         while True:
             try:
@@ -118,9 +120,8 @@ def main() -> int:
                 available = set(data["available_intents"])
                 # Stable application preference, informed by real conclusions.
                 priority = [i for i in INTENTS if i in conclusions and i in available]
-                priority.extend(i for i in INTENTS if i in available and i not in priority)
-                if not conclusions:
-                    priority = ["hold"] + [i for i in priority if i != "hold"]
+                if not priority:
+                    priority = ["hold"]
                 if planner is not None:
                     stage = "planning"
                     with hub.timed("Planning Agent", "decompose_task", req["request_id"]):
@@ -139,9 +140,21 @@ def main() -> int:
                         intent = names[plan[0].name]
                 else:
                     intent = priority[0]
-                result = {"intent": intent, "targets": targets,
-                          "agents": ["reasoning", "planning"] if planner else ["reasoning"],
-                          "conclusions": conclusions}
+                agents = ["reasoning", "planning"] if planner is not None else ["reasoning"]
+                labels = {"Reasoning Agent": "reasoning", "Planning Agent": "planning"}
+                calls = []
+                for item in hub.calls:
+                    if item.get("request_id") != req["request_id"]:
+                        continue
+                    agent = labels.get(item.get("agent"))
+                    if agent not in agents or item.get("ok") is not True or item.get("operation") != AGENT_OPERATIONS[agent]:
+                        raise RuntimeError("Missing or failed AgentHub call evidence")
+                    calls.append({"agent": agent, "operation": item["operation"],
+                                  "elapsed_us": round(item["ms"] * 1000)})
+                if [c["agent"] for c in calls] != agents:
+                    raise RuntimeError("Incomplete AgentHub call evidence")
+                result = {"intent": intent, "targets": targets, "agents": agents,
+                          "conclusions": conclusions, "calls": calls}
                 output.write(frame({**binding(req), "status": "ok", "result": result}))
             except Exception:
                 traceback.print_exc(file=sys.stderr)
