@@ -22,14 +22,14 @@ from core.actions import legal_intents, validate_batch
 from core.observation import Observation, observe
 from core.rules import begin_round, commit_batch, new_game, ranking_key, resolve_round, terminal_debrief
 from core.scenario import load_scenario
-from core.state import Action, Resources, Scenario, RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
+from core.state import Action, GameState, Resources, Scenario, RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
 from services.forecast import forecast
 from services.replay import build_replay, restore_replay
-from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInvariantError
+from utils.pp_errors import InvalidActionError, ReplayIntegrityError, ResourceConflictError, StateInvariantError
 from utils.pp_helpers import canonical_json_bytes
 
 Policy = Callable[[Observation], tuple[Action, ...]]
-POLICY_VERSION = "reference-3"
+POLICY_VERSION = "reference-4"
 LOOKAHEAD_HORIZON = 2
 LOOKAHEAD_HYPOTHESES = 8
 LOOKAHEAD_NODES = 100000
@@ -116,6 +116,53 @@ def reactive(observation: Observation) -> tuple[Action, ...]:
     return _greedy(observation, _priorities(observation, "reactive"))
 
 
+def highest_strain(obs: Observation) -> tuple[Action, ...]:
+    """Deliberately simple baseline: stabilize highest reported strain only."""
+    strain = {r.id: r.strain for r in obs.relays}
+    return _greedy(obs, {a: strain[a.target] + 1 for a in legal_intents(obs)
+                         if a.kind == "stabilize"})
+
+
+def investigative(obs: Observation) -> tuple[Action, ...]:
+    """Public-evidence maintenance, targeted verification and trust recovery.
+
+    Keep at most one urgent negotiation and one audit-assisted maintenance
+    pair per turn. The ordinary reactive priorities fill remaining slots.
+    Scores are deterministic reference heuristics, not learned probabilities.
+    """
+    t = obs.tuning
+    scores = _priorities(obs, "reactive")
+    factions = {f.id: f for f in obs.factions}
+    relays = {r.id: r for r in obs.relays}
+    urgent = sorted((a for a in scores if a.kind == "negotiate"
+                     and factions[a.target].trust <= t.hostile_trust + 10),
+                    key=lambda a: (factions[a.target].trust, a.key))
+    if urgent:
+        scores[urgent[0]] = 300
+    # Reserve two slots for a useful audit/stabilize pair and, if necessary,
+    # one slot for urgent diplomacy. Do not audit at the expense of both.
+    if obs.slots >= 2 + bool(urgent) and obs.discrepancy > 0:
+        targets = sorted((a for a in scores if a.kind == "audit"
+                          and not relays[a.target].verified
+                          and relays[a.target].strain >= t.degrading_at
+                          and Action("stabilize", a.target) in scores),
+                         key=lambda a: (-relays[a.target].strain,
+                                        relays[a.target].integrity, a.key))
+        if targets:
+            audit = targets[0]
+            paired = Action("stabilize", audit.target)
+            # Check joint legality, including budget, before ranking the pair.
+            prefix = (urgent[0],) if urgent else ()
+            try:
+                validate_batch(obs, prefix + (audit, paired))
+            except (InvalidActionError, ResourceConflictError):
+                pass
+            else:
+                scores[paired] = 220
+                scores[audit] = 210
+    return _greedy(obs, scores)
+
+
 def preventive(observation: Observation) -> tuple[Action, ...]:
     return _greedy(observation, _priorities(observation, "preventive"))
 
@@ -187,7 +234,8 @@ def lookahead(obs: Observation) -> tuple[Action, ...]:
 POLICIES: tuple[tuple[str, Policy], ...] = (
     ("idle", idle), ("reactive", reactive), ("preventive", preventive),
     ("workload", workload), ("diplomacy", diplomacy), ("combined", combined),
-    ("lookahead", lookahead),
+    ("lookahead", lookahead), ("highest-strain", highest_strain),
+    ("investigative", investigative),
 )
 STRESS_POLICIES: tuple[tuple[str, Policy], ...] = (
     ("reserve-only", reserve_only), ("negotiate-only", negotiate_only),
@@ -199,6 +247,7 @@ STRESS_POLICIES: tuple[tuple[str, Policy], ...] = (
 class Evaluation:
     scenario_id: str
     scenario_sha256: str
+    qualification_profile: str
     rules_version: str
     schema_version: int
     policy_id: str
@@ -239,6 +288,36 @@ class Run:
     timings_ns: tuple[tuple[str, int], ...]
 
 
+def _terminal_report(state: GameState, replay: bytes, *, policy_id: str,
+                     policy_version: str) -> Evaluation:
+    """One report projection for evaluation and qualification revalidation."""
+    if state.phase != "terminal":
+        raise StateInvariantError("Evaluation report requires a terminal mission.")
+    scenario = state.scenario
+    debrief = terminal_debrief(state)
+    counts = Counter(item.action.kind for h in state.history for item in h.actions)
+    statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
+    regenerated = Resources(
+        sum(h.income.energy for h in state.history),
+        sum(h.income.bandwidth for h in state.history),
+        sum(h.income.credits for h in state.history),
+    )
+    return Evaluation(
+        scenario.id, scenario_digest(scenario), scenario.qualification_profile, RULES_VERSION, SCHEMA_VERSION,
+        policy_id, policy_version, state.outcome, state.last_completed,
+        debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
+        sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
+        sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
+        state.gross_spent, state.resources, regenerated,
+        sum(h.start_effects.reserve_credited for h in state.history),
+        max([sum(r.offline for r in scenario.relays), *(h.offline for h in state.history)]),
+        sum(h.delivered < h.demand for h in state.history), tuple(sorted(counts.items())),
+        tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
+        sum(not h.actions for h in state.history), state.added, state.withdrawn,
+        state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
+    )
+
+
 def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
              policy_version: str, profile: bool = False) -> Run:
     """Run a finite real mission; reject invalid policy output without fallback."""
@@ -269,28 +348,7 @@ def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
     replay = measured("replay_build", build_replay, state)
     if measured("replay_restore", restore_replay, replay) != state:
         raise StateInvariantError("Evaluation replay does not restore the terminal state.")
-    debrief = terminal_debrief(state)
-    counts = Counter(item.action.kind for h in state.history for item in h.actions)
-    statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
-    regenerated = Resources(
-        sum(h.income.energy for h in state.history),
-        sum(h.income.bandwidth for h in state.history),
-        sum(h.income.credits for h in state.history),
-    )
-    report = Evaluation(
-        scenario.id, scenario_digest(scenario), RULES_VERSION, SCHEMA_VERSION,
-        policy_id, policy_version, state.outcome, state.last_completed,
-        debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
-        sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
-        sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
-        state.gross_spent, state.resources, regenerated,
-        sum(h.start_effects.reserve_credited for h in state.history),
-        max([sum(r.offline for r in scenario.relays), *(h.offline for h in state.history)]),
-        sum(h.delivered < h.demand for h in state.history), tuple(sorted(counts.items())),
-        tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
-        sum(not h.actions for h in state.history), state.added, state.withdrawn,
-        state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
-    )
+    report = _terminal_report(state, replay, policy_id=policy_id, policy_version=policy_version)
     return Run(report, replay, tuple(sorted(timing.items())))
 
 
@@ -431,7 +489,7 @@ def evaluate_repeated(scenario: Scenario, policy: Policy, *, policy_id: str,
 
 def summarize(runs: tuple[Evaluation, ...]) -> dict:
     """Descriptive same-scenario diagnostics, never statistical certification."""
-    if not runs or len({(r.scenario_sha256, r.rules_version, r.schema_version) for r in runs}) != 1:
+    if not runs or len({(r.scenario_sha256, r.qualification_profile, r.rules_version, r.schema_version) for r in runs}) != 1:
         raise ValueError("Compare only nonempty runs of an identical frozen scenario.")
     ids = [r.policy_id for r in runs]
     if len(set(ids)) != len(ids):
@@ -450,6 +508,20 @@ def summarize(runs: tuple[Evaluation, ...]) -> dict:
     }
 
 
+def _report_matches_replay(item: RepeatedRun) -> bool:
+    """Reconstruct evidence instead of trusting reported victory/action counts."""
+    run = item.first
+    try:
+        if hashlib.sha256(run.replay).hexdigest() != run.result.replay_sha256:
+            return False
+        state = restore_replay(run.replay)
+        expected = _terminal_report(state, run.replay, policy_id=run.result.policy_id,
+                                    policy_version=run.result.policy_version)
+        return expected == run.result
+    except (ReplayIntegrityError, StateInvariantError):
+        return False
+
+
 def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
     """Conservative gate over actual in-process repetition evidence.
 
@@ -459,12 +531,23 @@ def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
     summary = summarize(runs)
     required = {name for name, _ in POLICIES + STRESS_POLICIES}
     complete = {r.policy_id for r in runs} == required
-    reference = {name for name, _ in POLICIES if name != "idle"}
+    reference = {name for name, _ in POLICIES if name not in ("idle", "highest-strain")}
     stress = {name for name, _ in STRESS_POLICIES}
     victorious = set(summary["victorious_policies"])
+    profile = runs[0].qualification_profile
+    investigation_victors = sorted(
+        r.policy_id for r in runs
+        if r.outcome == "victory" and r.policy_id in reference
+        and any(kind in ("audit", "reroute") and status in ("applied", "partial")
+                and count > 0 for kind, status, count in r.action_status_counts)
+    )
     checks = {
+        "recognized_qualification_profile": profile in ("tutorial", "advanced"),
+        "current_rules_and_schema": all(r.rules_version == RULES_VERSION
+                                         and r.schema_version == SCHEMA_VERSION for r in runs),
         "complete_policy_portfolio": complete,
         "reference_policy_version": all(r.policy_version == POLICY_VERSION for r in runs),
+        "report_matches_verified_replay": all(_report_matches_replay(item) for item in evidence),
         "repeated_replay_evidence": all(
             2 <= len(item.fingerprints) <= 20 and len(item.timings) == len(item.fingerprints)
             and hashlib.sha256(item.first.replay).hexdigest() == item.first.result.replay_sha256
@@ -476,7 +559,12 @@ def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
         "idle_does_not_win": "idle" not in victorious,
         "no_single_mechanic_stress_victory": not bool(victorious & stress),
     }
+    if profile == "advanced":
+        checks["naive_highest_strain_does_not_win"] = "highest-strain" not in victorious
+        checks["investigative_reference_victory"] = bool(investigation_victors)
     return {
+        "qualification_profile": profile,
+        "investigation_victors": investigation_victors,
         "status": "pass" if all(checks.values()) else "fail",
         "checks": checks,
         "winning_reference_policies": sorted(victorious & reference),
@@ -534,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         entries.append(row)
         results.append(first.result)
         replays[name] = first.replay
-    report = {"evaluation_version": 1, "policy_version": POLICY_VERSION,
+    report = {"evaluation_version": 2, "policy_version": POLICY_VERSION,
               "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
               "runs": entries, "summary": summarize(tuple(results))}

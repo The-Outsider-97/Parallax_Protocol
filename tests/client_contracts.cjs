@@ -3,8 +3,8 @@
 // Pure production-client contract tests. No browser, fake engine or network.
 // Node loads the exact served source; boot() is disabled without a document.
 function verifyContracts(source) {
-  const {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames} = new Function(
-    "sessionStorage", source + "\nreturn {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames};"
+  const {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames,CLIENT_RULES,CLIENT_SCHEMA,PENDING,DRAFT,ACTIVE} = new Function(
+    "sessionStorage", source + "\nreturn {pendingRecord,receiptMatches,saved,costLabel,currentRecoveryEstimate,objectiveNames,CLIENT_RULES,CLIENT_SCHEMA,PENDING,DRAFT,ACTIVE};"
   )({getItem: name => ({empty:"",broken:"{",valid:"null"})[name] ?? null});
   const id="a".repeat(32),mid="b".repeat(32),token="c".repeat(64),path="/matches/"+mid;
   const commands=[
@@ -40,6 +40,10 @@ function verifyContracts(source) {
     {...commands[1][0],body:{...commands[1][0].body,actions:[{kind:"audit",target:42}]}},
     {...commands[0][0],body:{request_id:id,scenario_id:""}},[],false
   ]) rejects(()=>pendingRecord(bad),"reject malformed command "+JSON.stringify(bad));
+  check(CLIENT_RULES==="pp-core-2" && CLIENT_SCHEMA===2,"client engine/schema identity");
+  check(PENDING==="parallax.pending."+CLIENT_RULES && PENDING!=="parallax.pending.v1","retry record isolated");
+  check(DRAFT==="parallax.draft."+CLIENT_RULES && DRAFT!=="parallax.draft.v1","draft record isolated");
+  check(ACTIVE==="parallax.active."+CLIENT_RULES && ACTIVE!=="parallax.active.v1","active mission record isolated");
   check(pendingRecord(null)===null,"null empty retry");
   check(saved("missing")===null,"missing storage key");
   check(saved("valid")===null,"stored null");

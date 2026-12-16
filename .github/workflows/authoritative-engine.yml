@@ -85,7 +85,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m services.evaluation --qualify --repeat 2 | tee qualification.json
+          python -m services.evaluation --scenario kappa-01 --qualify --repeat 2 | tee qualification-tutorial.json
+          python -m services.evaluation --scenario kappa-02 --qualify --repeat 2 | tee qualification-advanced.json
       - name: Qualify and profile (manual runs)
         id: profiling
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && steps.regression.outcome == 'success' && steps.launcher.outcome == 'success' }}
@@ -94,11 +95,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m services.evaluation --qualify --repeat 3 --profile --memory --storage | tee qualification.json
+          python -m services.evaluation --scenario kappa-01 --qualify --repeat 3 --profile --memory --storage | tee qualification-tutorial.json
+          python -m services.evaluation --scenario kappa-02 --qualify --repeat 3 --profile --memory --storage | tee qualification-advanced.json
       - name: Retain qualification report (no private replays)
         if: ${{ !cancelled() && (steps.qualification.outcome == 'success' || steps.qualification.outcome == 'failure' || steps.profiling.outcome == 'success' || steps.profiling.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: scenario-qualification
-          path: qualification.json
+          path: qualification-*.json
           if-no-files-found: warn

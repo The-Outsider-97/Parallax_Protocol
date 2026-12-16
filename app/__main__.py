@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Configuration: {health['scenario_count']} validated scenario(s); "
                       f"rules={health['rules_version']}; database integrity=ok; "
                       f"verified missions={checked['missions']}; receipts={checked['receipts']}")
+                if health["legacy_saves_present"]:
+                    print("Older pp-core-1 saves detected; preserved separately. Use the matching legacy engine to open them.")
                 return 0
             server = ParallaxServer(app, token=secrets.token_urlsafe(32), port=args.port)
             try:

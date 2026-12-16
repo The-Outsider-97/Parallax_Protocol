@@ -1,8 +1,8 @@
 # Versioned candidate gameplay profile. No release balance claim.
 # Pressure 3 and damage divisor 15 are experimental starting points from the
 # earlier prototype sweep; revised core semantics require new validation.
-schema_version: 1
-rules_version: pp-core-1
+schema_version: 2
+rules_version: pp-core-2
 tuning:
   base_start: 1
   base_ramp_every: 3
@@ -17,6 +17,7 @@ tuning:
   offline_at: 85
   quantize: 10
   ghost_cap: 50
+  # Nominal drop; pp-core-2 derives a public relay-specific drop of 1..3.
   ghost_load_drop: 2
   min_source_load: 1
   route_min_integrity: 40
@@ -81,6 +82,7 @@ tuning:
 scenarios:
   - id: kappa-01
     title: "Sector Kappa — Critical Surge"
+    qualification_profile: tutorial
     rounds: 12
     relays:
       - {"id":"A2","capacity":12,"strain":40,"load":6,"integrity":90,"offline":false,"compromised":false}
@@ -123,5 +125,55 @@ scenarios:
       credits: 12
     initial_unserved: 0
     base_slots: 2
+    max_slots: 3
+    collapse_offline: 4
+  # Controlled strategic contrast: same physical network and events, but
+  # Meridian starts hostile. Extra command capacity funds investigation and
+  # diplomacy; pure stabilization cannot satisfy all victory conditions.
+  - id: kappa-02
+    title: "Sector Kappa — Contested Command"
+    qualification_profile: advanced
+    rounds: 12
+    relays:
+      - {"id":"A2","capacity":12,"strain":40,"load":6,"integrity":90,"offline":false,"compromised":false}
+      - {"id":"B1","capacity":12,"strain":14,"load":5,"integrity":95,"offline":false,"compromised":false}
+      - {"id":"C4","capacity":12,"strain":66,"load":7,"integrity":70,"offline":false,"compromised":true}
+      - {"id":"D3","capacity":12,"strain":18,"load":4,"integrity":88,"offline":false,"compromised":false}
+      - {"id":"E2","capacity":12,"strain":50,"load":6,"integrity":80,"offline":false,"compromised":false}
+      - {"id":"F6","capacity":12,"strain":24,"load":5,"integrity":92,"offline":false,"compromised":false}
+    trunks:
+      - {"a":"A2","b":"B1","integrity":80}
+      - {"a":"B1","b":"C4","integrity":90}
+      - {"a":"C4","b":"D3","integrity":70}
+      - {"a":"D3","b":"E2","integrity":85}
+      - {"a":"E2","b":"F6","integrity":60}
+      - {"a":"F6","b":"A2","integrity":75}
+    factions:
+      - {"id":"helios","trust":70,"leverage_threshold":70,"leverage":{"energy":5,"bandwidth":0,"credits":0}}
+      - {"id":"meridian","trust":12,"leverage_threshold":75,"leverage":{"energy":0,"bandwidth":0,"credits":4}}
+      - {"id":"verdant","trust":65,"leverage_threshold":65,"leverage":{"energy":0,"bandwidth":2,"credits":0}}
+    events:
+      - {"id":"solar-flare","round":5,"reveal_round":3,"reveal_phase":"pre_commit","kind":"strain","target":"E2","destination":null,"amount":14,"text":"Solar flare: E2 will absorb 14 strain."}
+      - {"id":"trunk-degradation","round":8,"reveal_round":6,"reveal_phase":"pre_commit","kind":"trunk","target":"B1","destination":"C4","amount":-25,"text":"B1–C4 trunk degradation: integrity decreases by 25."}
+      - {"id":"cascade-pulse","round":11,"reveal_round":11,"reveal_phase":"post_commit","kind":"strain","target":"D3","destination":null,"amount":20,"text":"Unexpected cascade pulse: D3 absorbs 20 strain."}
+    demand:
+      - 20
+      - 21
+      - 21
+      - 22
+      - 22
+      - 23
+      - 23
+      - 24
+      - 24
+      - 25
+      - 25
+      - 26
+    resources:
+      energy: 80
+      bandwidth: 24
+      credits: 24
+    initial_unserved: 0
+    base_slots: 3
     max_slots: 3
     collapse_offline: 4

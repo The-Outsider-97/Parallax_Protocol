@@ -2,9 +2,12 @@
 
 const $ = id => document.getElementById(id);
 const API = "/api/v1";
-const PENDING = "parallax.pending.v1";
-const DRAFT = "parallax.draft.v1";
-const ACTIVE = "parallax.active.v1";
+// Engine-specific browser recovery state must not cross a rules upgrade.
+const CLIENT_RULES = "pp-core-2";
+const CLIENT_SCHEMA = 2;
+const PENDING = "parallax.pending." + CLIENT_RULES;
+const DRAFT = "parallax.draft." + CLIENT_RULES;
+const ACTIVE = "parallax.active." + CLIENT_RULES;
 const PAGE = 25;
 const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const key = a => JSON.stringify([a.kind, a.target ?? null, a.destination ?? null]);
@@ -146,11 +149,16 @@ async function listMatches() {
 }
 async function refresh() {
   const [health, scenarios] = await Promise.all([request("/health"), request("/scenarios")]);
-  $("status").textContent = "Connected · " + health.rules_version + " · API " + health.api_version;
+  if (health.rules_version !== CLIENT_RULES || health.schema_version !== CLIENT_SCHEMA) {
+    storageReady = false;
+    throw new Error("Client and engine rules/schema differ. Reload the matching application.");
+  }
+  $("status").textContent = "Connected · " + health.rules_version + " · API " + health.api_version +
+    (health.legacy_saves_present ? " · Older pp-core-1 saves preserved; open with the legacy engine." : "");
   const previous = $("scenario").value;
   $("scenario").replaceChildren();
   for (const s of scenarios) {
-    const item = el("option", s.title + " · " + s.rounds + " rounds · " + s.relay_count + " relays");
+    const item = el("option", s.title + " · " + s.qualification_profile + " · " + s.rounds + " rounds · " + s.relay_count + " relays");
     item.value = s.id; $("scenario").append(item);
   }
   if (scenarios.some(s => s.id === previous)) $("scenario").value = previous;

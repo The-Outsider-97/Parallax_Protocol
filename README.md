@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. Review-stage changes require fresh qualification; Windows human playtesting, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an authoritative Python core (`pp-core-2`, schema 2) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; an independent review of main at e95d2497 reported successful Linux engine and browser execution, including a full UI win and loss, crash recovery and matching headless replays. The pp-core-2 candidate separates legacy saves, varies telemetry distortion, rejects late recovery, and adds a controlled advanced scenario and strategic qualification gates. These changes require fresh qualification; Windows human playtesting, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md) · [Verification register](docs/VERIFICATION.md).
 
@@ -281,7 +281,7 @@ The target initial game contains ten primary operations in four understandable c
 | Maintenance | Stabilize | Online relay | 12 E | −18 strain, −2 integrity. Routine maintenance with cumulative wear. |
 | Maintenance | Hard Reset | Online relay, integrity ≥ 40 | 22 E | −36 strain, −18 integrity; outgoing neighbor splash of `floor(9 × coupling / 100)`. Helios trust penalty. |
 | Maintenance | Overhaul | Online relay | 10 C + 6 E | +16 relay integrity, +10 integrity to its weakest incident trunk, +6 strain. Restores long-term resilience at a short-term cost. |
-| Maintenance | Bring Online | Offline relay not under repair | 30 E | Recover after two rounds to strain 50 and integrity 70; restore up to 2 load from unserved workload. |
+| Maintenance | Bring Online | Offline relay not under repair; recovery can finish by deadline | 30 E | Recover after two rounds to strain 50 and integrity 70; restore up to 2 load from unserved workload. |
 | Network control | Reroute | Source and adjacent destination | 6 B | Transfer up to 3 load, subject to source minimum, destination capacity and trunk eligibility. |
 | Network control | Shed | Online relay | No resource cost | Permanently shed up to 4 load, retaining the configured minimum; −2 trust for each faction. |
 | Network control | Quarantine | Online relay | 6 B | Halve incident coupling for the current and next resolution; suppress outgoing reset splash; lose up to 2 delivered GW per active round. |
@@ -341,7 +341,7 @@ Never construct an observation or belief by cloning authoritative state and remo
 
 ### 8.2 Telemetry and compromise
 
-The inherited candidate observation model uses integer quantization to the nearest 10 strain points, with half-up rounding. A compromised online relay reports a maximum of 50 strain and underreports assigned load by up to 2 units. An offline relay publicly reports strain 100 and load 0. Active audits provide exact current strain and assigned load.
+The candidate observation model uses integer quantization to the nearest 10 strain points, with half-up rounding. A compromised online relay reports a maximum of 50 strain and underreports assigned load by a relay-specific amount. For pp-core-2, the nominal configured drop of 2 yields a public deterministic per-relay drop of 1, 2 or 3 (clipped at zero load); see core/observation.py for the versioned hash derivation. An offline relay publicly reports strain 100 and load 0. Active audits provide exact current strain and assigned load.
 
 ```text
 reported_strain = 100                              if offline
@@ -349,7 +349,7 @@ reported_strain = 100                              if offline
                   round_to_10(strain)              otherwise
 
 reported_load = 0                                  if offline
-                max(0, load - 2)                   if compromised
+                max(0, load - drop(relay_id))      if compromised
                 load                               otherwise
 ```
 
@@ -365,7 +365,7 @@ The game supplies an aggregate assigned-load meter independent of per-relay repo
 unexplained_load = metered_assigned_load - sum(visible_assigned_load)
 ```
 
-`visible_assigned_load` uses exact audited readings where available and reported values elsewhere. Delivered service is a separate meter and must not be substituted for assigned load when quarantine is active. A discrepancy identifies inconsistency, not automatically the location or exact number of compromised relays. Under the candidate underreporting rule, `ceil(unexplained_load / 2)` is a lower bound on the number of unaudited misreporting relays, when the discrepancy is positive. A zero discrepancy is not proof of truthful strain reporting.
+`visible_assigned_load` uses exact audited readings where available and reported values elsewhere. Delivered service is a separate meter and must not be substituted for assigned load when quarantine is active. A discrepancy identifies inconsistency, not automatically the location or exact number of compromised relays. Under the shipped pp-core-2 nominal drop of 2, `ceil(unexplained_load / 3)` is a lower bound on the number of unaudited misreporting relays when discrepancy is positive. One relay with drop 3 and two relays with drops 1 and 2 can produce the same complete public observation. Particular snapshots may nevertheless permit exact inference; the aggregate no longer supplies a universal compromised-count formula. A zero discrepancy is not proof of truthful strain reporting.
 
 A second deduction channel records expected versus observed behavior. At commitment, preserve the observation, forecast assumptions, predicted observation ranges and selected actions. After resolution, compare the actual disclosed readings with predictions in the same measurement domain. Account for quantization, audit coverage, scheduled events, resolved transfers and hysteresis.
 
@@ -710,7 +710,7 @@ Do not create a second YAML cache, generic application-error hierarchy, storage 
 
 The default path is `configs/parallax_config.yaml`, resolved relative to the utility module rather than the current working directory. The facade exposes the same API as the Control and Prediction subsystem loaders: `resolve_config_path`, `load_global_config`, `reload_config`, `clear_config_cache`, `get_config_cache_info`, and `get_config_section`.
 
-The canonical repository owns safe YAML parsing, duplicate-key checks, cache freshness and defensive copying. Native configuration exceptions are preserved; domain-specific required fields and ranges are validated by their owners. No fallback parser or hidden default values are introduced. The YAML now contains an explicit version-1 tuning profile and the Sector Kappa scenario. `core/scenario.py` validates every required field, domain, event, graph, resource cap and cross-field constraint before freezing immutable records. Missing or unsupported definitions fail rather than falling back to defaults.
+The canonical repository owns safe YAML parsing, duplicate-key checks, cache freshness and defensive copying. Native configuration exceptions are preserved; domain-specific required fields and ranges are validated by their owners. No fallback parser or hidden default values are introduced. The YAML now contains an explicit schema-2 tuning profile and two Sector Kappa scenarios, with an explicit tutorial or advanced qualification profile. `core/scenario.py` validates every required field, domain, event, graph, resource cap and cross-field constraint before freezing immutable records. Missing or unsupported definitions fail rather than falling back to defaults.
 
 At match creation, validate and freeze the effective rules/scenario/controller values. Exclude machine-local bookkeeping such as `__config_path__` from replay identity. Never allow cache refresh or administrative reload to change a match already in progress.
 
@@ -806,7 +806,7 @@ The preceding prototype assessment reported collapse for all four supplied polic
 
 Before release, demonstrate at least one reproducible legal winning trajectory for each intended playable standard scenario. Then establish credible observation-only strategies capable of winning; a hidden-state oracle trajectory alone is not adequate evidence of fair difficulty. Evaluate multiple policy archetypes, scenario families and held-out conditions. Run human playtests to measure comprehension, perceived fairness and recovery opportunities. Publish the exact rules version, scenario, policy versions and benchmark configuration alongside results.
 
-The authoritative offline harness is now implemented in `services/evaluation.py`. `python -m services.evaluation --qualify --repeat 2` checks the complete repeated reference/stress portfolio, at least one non-idle reference victory, and no idle or single-mechanic stress victory. Failure exits 2 and reports evidence without altering tuning. These conservative criteria are provisional, not proof of overall balance. Run `python -m services.evaluation --stress --repeat 2` against the real SLAI foundation to evaluate seven reference policies and three targeted stress policies. Reports include actual terminal outcomes and replay SHA-256 identities, not precomputed claims. See [evaluation and profiling guide](docs/EVALUATION.md) for private replay export, measurement methodology and limitations.
+The authoritative offline harness is now implemented in `services/evaluation.py`. `python -m services.evaluation --qualify --repeat 2` checks the complete repeated reference/stress portfolio, at least one non-idle reference victory, and no idle or single-mechanic stress victory. Failure exits 2 and reports evidence without altering tuning. These conservative criteria are provisional, not proof of overall balance. Run `python -m services.evaluation --stress --repeat 2` against the real SLAI foundation to evaluate nine regular policies (including the naive baseline and investigative policy) and three targeted stress policies. Also run `python -m services.evaluation --scenario kappa-02 --qualify --repeat 2` to enforce the advanced gate: highest-strain stabilization must lose and a non-naive reference winner must perform a successful audit or reroute. Reports include actual terminal outcomes and replay SHA-256 identities, not precomputed claims. See [evaluation and profiling guide](docs/EVALUATION.md) for private replay export, measurement methodology and limitations.
 
 ### 17.3 Performance gates
 
@@ -829,7 +829,7 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `controllers/` | Reserved live controller interfaces; NPC/SLAI orchestration remains unimplemented. |
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
-| `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
+| `configs/parallax_config.yaml` | Explicit experimental `pp-core-2` tuning, schema 2, tutorial and advanced Sector Kappa scenarios. |
 | `models/manifest.json`, `data/tactics.json` | Valid empty model inventory; tactics data remains reserved. No trained policy claimed. |
 | `docs/` | Research register, 18 existing academic PDFs, Solo operator guide and evaluation guide. |
 | PvN, PvS, NvS, SvS, PvP | Target competitive modes, not currently playable integrations. |

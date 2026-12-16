@@ -221,3 +221,46 @@ does not certify power-loss durability; this one-scenario portfolio does
 not certify human fairness, optimality, adversarial security or live SLAI
 agent orchestration. No scenario tuning or gameplay mechanics were changed
 during this execution follow-up.
+
+## pp-core-2 candidate verification (16 December 2026)
+
+Base revision: `0f2ccd6a80f324894eaa58acc53e7760215999c0c42c28e6b826a65ec2a32c83`.
+The historical pp-core-1 measurements above do not qualify pp-core-2. The
+candidate commits introduce rules/schema version separation, relay-specific
+telemetry and a late-repair guard, and add tutorial/advanced evaluation profiles.
+Source changes were committed via GitHub. Direct clone and archive download were
+unavailable in the execution environment; the full regression/browser/qualification
+suite was not executed in this session. The exact client contract test function was executed against the candidate
+served JavaScript in an isolated V8 runtime: 94 assertions passed (including
+rules-version storage keys). This is not a Node CLI or browser result. No new
+Python test-pass counts, forecast coverage measurements, or advanced policy
+victories are asserted.
+
+New or strengthened executable gates:
+- full public-observation equality for different hidden compromise counts, including
+  equal legality and forecasts, and feasible hypotheses for both counts;
+- deadline-inclusive repair legality and explicit legacy replay rejection;
+- original database byte preservation with separate new storage, API profile disclosure,
+  and browser-side retry isolation;
+- both scenario portfolios must pass; advanced pure stabilization must lose and a
+  non-naive reference winner must successfully audit or reroute;
+- existing six-policy forecast coverage regression remains at least 90%, without
+  replacing its population or weakening the threshold.
+
+Reproduce using the actual pinned SLAI foundation:
+
+```sh
+python -m unittest discover -s tests -p 'test_*.py' -v
+node --check app/web/api-console.js
+node tests/client_contracts.cjs
+python -m app --check
+python -m services.evaluation --scenario kappa-01 --qualify --repeat 2
+python -m services.evaluation --scenario kappa-02 --qualify --repeat 2
+python -m tests.browser_solo
+```
+
+The advanced scenario is a controlled strategic contrast, not a demonstrated
+balanced scenario. Its naive failure follows from the trust update rules; victory
+by a more capable policy, the retained tutorial browser outcome, crash recovery,
+and observed forecast coverage must still be measured. Human playtesting on Windows
+and full runtime verification remain open. No SLAI controller work is included.

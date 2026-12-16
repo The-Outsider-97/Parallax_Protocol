@@ -37,7 +37,8 @@ class ForecastQualityTests(unittest.TestCase):
         count = stability_hits = offline_hits = 0
         misses = []
         for name, policy in POLICIES:
-            if name == "lookahead":
+            # Preserve the six-policy population from the independent review.
+            if name not in {"idle", "reactive", "preventive", "workload", "diplomacy", "combined"}:
                 continue
             state = new_game(scenario)
             while state.phase == "planning":

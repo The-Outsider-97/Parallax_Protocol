@@ -64,7 +64,7 @@ class EvaluationTests(unittest.TestCase):
         gate = qualification(tuple(evidence))
         self.assertEqual(gate["checks"]["complete_policy_portfolio"], True)
         self.assertEqual(gate["checks"]["repeated_replay_evidence"], True)
-        self.assertEqual(gate["status"], "pass" if all(gate["checks"].values()) else "fail")
+        self.assertEqual(gate["status"], "pass", gate)
         # A partial portfolio cannot qualify, even if its only policy wins.
         partial = qualification(tuple(evidence[:1]))
         self.assertEqual(partial["status"], "fail")
@@ -76,8 +76,36 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(qualification((altered, *evidence[1:]))["checks"]["repeated_replay_evidence"])
         tampered = replace(evidence[0], first=replace(evidence[0].first, replay=b"corrupt"))
         self.assertFalse(qualification((tampered, *evidence[1:]))["checks"]["repeated_replay_evidence"])
+        self.assertFalse(qualification((tampered, *evidence[1:]))["checks"]["report_matches_verified_replay"])
+        forged = replace(evidence[0], first=replace(evidence[0].first,
+                         result=replace(evidence[0].first.result, outcome="victory")))
+        self.assertFalse(qualification((forged, *evidence[1:]))["checks"]["report_matches_verified_replay"])
         self.assertEqual(summary["highest_ranked_policies"],
                          sorted(r.policy_id for r in results if r.ranking == max(x.ranking for x in results)))
+
+    def test_advanced_scenario_requires_strategic_victory(self):
+        scenario = load_scenario("kappa-02")
+        self.assertEqual(scenario.qualification_profile, "advanced")
+        evidence = tuple(evaluate_repeated(scenario, policy, policy_id=name,
+                                           policy_version=POLICY_VERSION, repeat=2)
+                         for name, policy in POLICIES + STRESS_POLICIES)
+        results = {item.first.result.policy_id: item.first.result for item in evidence}
+        naive = results["highest-strain"]
+        self.assertNotEqual(naive.outcome, "victory")
+        self.assertEqual(set(dict(naive.action_counts)), {"stabilize"})
+        gate = qualification(evidence)
+        self.assertTrue(gate["checks"]["naive_highest_strain_does_not_win"])
+        self.assertTrue(gate["checks"]["investigative_reference_victory"], gate)
+        self.assertEqual(gate["status"], "pass", gate)
+        # Exercise the advanced gate against manipulated report metadata.
+        stripped = tuple(replace(item, first=replace(item.first,
+                         result=replace(item.first.result, action_status_counts=tuple(
+                             x for x in item.first.result.action_status_counts
+                             if x[0] not in ("audit", "reroute"))))) for item in evidence)
+        rejected = qualification(stripped)
+        self.assertFalse(rejected["checks"]["investigative_reference_victory"])
+        self.assertFalse(rejected["checks"]["report_matches_verified_replay"])
+        self.assertEqual(rejected["status"], "fail")
 
     def test_policy_receives_only_observation_and_invalid_action_fails(self):
         calls = []
