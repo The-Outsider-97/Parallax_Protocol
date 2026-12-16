@@ -19,6 +19,12 @@ python -m services.evaluation --stress --repeat 3 --profile --memory --storage -
 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
+The existing authoritative-engine workflow also includes a manual-dispatch-only
+benchmark on Ubuntu/Python 3.12 after the normal real-dependency tests and
+launcher check. Its output appears in CI logs; it does not upload private replay
+files. Routine push/PR jobs run the regression suite without duplicating this
+longer profiling command.
+
 By default, the harness evaluates the seven reference policies on the shipped
 `kappa-01` scenario twice. `--scenario ID` and `--config PATH` select another
 validated scenario. Use separate runs for distinct configurations; scenario
