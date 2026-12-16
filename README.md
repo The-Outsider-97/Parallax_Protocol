@@ -12,7 +12,7 @@ Parallax Protocol complements Chronos as an environment for developing and evalu
 
 **Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Offline reference-policy evaluation, replay-linked profiling and an API-connected Solo graphical client are implemented; successful runtime/browser qualification, live controller integration, remote/multi-user transport, TypeScript migration and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
-**Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md).
+**Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). [Solo operator guide](docs/USER_GUIDE.md) · [Evaluation guide](docs/EVALUATION.md) · [Verification register](docs/VERIFICATION.md).
 
 ## Contents
 
@@ -716,7 +716,7 @@ At match creation, validate and freeze the effective rules/scenario/controller v
 
 ### 15.3 Model artifact contract
 
-`models/manifest.json` is currently a placeholder; no trained model is shipped or selected. The local loader accepts a version-1 manifest with exactly `schema_version` and `models`. Each entry contains an exact ID, version, format, relative path, SHA-256, byte length and versioned controller compatibility contract.
+`models/manifest.json` is a valid, explicit empty inventory; no trained model is shipped or selected. The local loader accepts a version-1 manifest with exactly `schema_version` and `models`. Each entry contains an exact ID, version, format, relative path, SHA-256, byte length and versioned controller compatibility contract.
 
 Illustrative schema only (a valid empty inventory; not a trained model):
 
@@ -810,7 +810,7 @@ The authoritative offline harness is now implemented in `services/evaluation.py`
 
 ### 17.3 Performance gates
 
-Measure headless simulation throughput, observation and forecast costs, controller decision latency, search-node counts, memory and UI responsiveness. Establish explicit budgets for supported hardware and network profiles before claiming scalability or production readiness. Optimize measured hotspots without weakening validation, determinism or information isolation. The optional `--profile --memory --storage` evaluation flags collect engine-stage timings, initial-snapshot measurements, Python allocation peaks and real SQLite-backed application timings, including an actual restart. No performance threshold or measured improvement has yet been certified.
+Measure headless simulation throughput, observation and forecast costs, controller decision latency, search-node counts, memory and UI responsiveness. Establish explicit budgets for supported hardware and network profiles before claiming scalability or production readiness. Optimize measured hotspots without weakening validation, determinism or information isolation. The optional `--profile --memory --storage` evaluation flags collect engine-stage timings, initial-snapshot measurements, Python allocation peaks and real SQLite-backed application timings, including an actual restart. No performance threshold or measured improvement has yet been certified. Normal CI now includes an explicit scenario-qualification gate, independent JavaScript contract tests and real browser acceptance; see the verification register for actual evidence and blockers.
 
 ## 18. Development status and roadmap
 
@@ -830,7 +830,7 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
-| `models/manifest.json`, `data/tactics.json` | Reserved data files; no trained policy or tactics inventory claimed. |
+| `models/manifest.json`, `data/tactics.json` | Valid empty model inventory; tactics data remains reserved. No trained policy claimed. |
 | `docs/` | Research register, 18 existing academic PDFs, Solo operator guide and evaluation guide. |
 | PvN, PvS, NvS, SvS, PvP | Target competitive modes, not currently playable integrations. |
 
