@@ -22,10 +22,10 @@ from core.actions import legal_intents, validate_batch
 from core.observation import Observation, observe
 from core.rules import begin_round, commit_batch, new_game, ranking_key, resolve_round, terminal_debrief
 from core.scenario import load_scenario
-from core.state import Action, Resources, Scenario, RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
+from core.state import Action, GameState, Resources, Scenario, RULES_VERSION, SCHEMA_VERSION, scenario_digest, to_primitive
 from services.forecast import forecast
 from services.replay import build_replay, restore_replay
-from utils.pp_errors import InvalidActionError, ResourceConflictError, StateInvariantError
+from utils.pp_errors import InvalidActionError, ReplayIntegrityError, ResourceConflictError, StateInvariantError
 from utils.pp_helpers import canonical_json_bytes
 
 Policy = Callable[[Observation], tuple[Action, ...]]
@@ -288,6 +288,36 @@ class Run:
     timings_ns: tuple[tuple[str, int], ...]
 
 
+def _terminal_report(state: GameState, replay: bytes, *, policy_id: str,
+                     policy_version: str) -> Evaluation:
+    """One report projection for evaluation and qualification revalidation."""
+    if state.phase != "terminal":
+        raise StateInvariantError("Evaluation report requires a terminal mission.")
+    scenario = state.scenario
+    debrief = terminal_debrief(state)
+    counts = Counter(item.action.kind for h in state.history for item in h.actions)
+    statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
+    regenerated = Resources(
+        sum(h.income.energy for h in state.history),
+        sum(h.income.bandwidth for h in state.history),
+        sum(h.income.credits for h in state.history),
+    )
+    return Evaluation(
+        scenario.id, scenario_digest(scenario), scenario.qualification_profile, RULES_VERSION, SCHEMA_VERSION,
+        policy_id, policy_version, state.outcome, state.last_completed,
+        debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
+        sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
+        sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
+        state.gross_spent, state.resources, regenerated,
+        sum(h.start_effects.reserve_credited for h in state.history),
+        max([sum(r.offline for r in scenario.relays), *(h.offline for h in state.history)]),
+        sum(h.delivered < h.demand for h in state.history), tuple(sorted(counts.items())),
+        tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
+        sum(not h.actions for h in state.history), state.added, state.withdrawn,
+        state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
+    )
+
+
 def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
              policy_version: str, profile: bool = False) -> Run:
     """Run a finite real mission; reject invalid policy output without fallback."""
@@ -318,28 +348,7 @@ def evaluate(scenario: Scenario, policy: Policy, *, policy_id: str,
     replay = measured("replay_build", build_replay, state)
     if measured("replay_restore", restore_replay, replay) != state:
         raise StateInvariantError("Evaluation replay does not restore the terminal state.")
-    debrief = terminal_debrief(state)
-    counts = Counter(item.action.kind for h in state.history for item in h.actions)
-    statuses = Counter((item.action.kind, item.status) for h in state.history for item in h.actions)
-    regenerated = Resources(
-        sum(h.income.energy for h in state.history),
-        sum(h.income.bandwidth for h in state.history),
-        sum(h.income.credits for h in state.history),
-    )
-    report = Evaluation(
-        scenario.id, scenario_digest(scenario), scenario.qualification_profile, RULES_VERSION, SCHEMA_VERSION,
-        policy_id, policy_version, state.outcome, state.last_completed,
-        debrief["objectives"], ranking_key(state), debrief["stability"], state.cumulative_service,
-        sum(scenario.demand), sum(h.demand for h in state.history), sum(h.delivered for h in state.history),
-        sum(r.offline for r in state.relays), tuple((f.id, f.trust) for f in state.factions),
-        state.gross_spent, state.resources, regenerated,
-        sum(h.start_effects.reserve_credited for h in state.history),
-        max([sum(r.offline for r in scenario.relays), *(h.offline for h in state.history)]),
-        sum(h.delivered < h.demand for h in state.history), tuple(sorted(counts.items())),
-        tuple((kind, status, count) for (kind, status), count in sorted(statuses.items())),
-        sum(not h.actions for h in state.history), state.added, state.withdrawn,
-        state.shed, state.unserved, debrief["state_digest"], hashlib.sha256(replay).hexdigest(),
-    )
+    report = _terminal_report(state, replay, policy_id=policy_id, policy_version=policy_version)
     return Run(report, replay, tuple(sorted(timing.items())))
 
 
@@ -499,6 +508,20 @@ def summarize(runs: tuple[Evaluation, ...]) -> dict:
     }
 
 
+def _report_matches_replay(item: RepeatedRun) -> bool:
+    """Reconstruct evidence instead of trusting reported victory/action counts."""
+    run = item.first
+    try:
+        if hashlib.sha256(run.replay).hexdigest() != run.result.replay_sha256:
+            return False
+        state = restore_replay(run.replay)
+        expected = _terminal_report(state, run.replay, policy_id=run.result.policy_id,
+                                    policy_version=run.result.policy_version)
+        return expected == run.result
+    except (ReplayIntegrityError, StateInvariantError):
+        return False
+
+
 def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
     """Conservative gate over actual in-process repetition evidence.
 
@@ -524,6 +547,7 @@ def qualification(evidence: tuple[RepeatedRun, ...]) -> dict:
                                          and r.schema_version == SCHEMA_VERSION for r in runs),
         "complete_policy_portfolio": complete,
         "reference_policy_version": all(r.policy_version == POLICY_VERSION for r in runs),
+        "report_matches_verified_replay": all(_report_matches_replay(item) for item in evidence),
         "repeated_replay_evidence": all(
             2 <= len(item.fingerprints) <= 20 and len(item.timings) == len(item.fingerprints)
             and hashlib.sha256(item.first.replay).hexdigest() == item.first.result.replay_sha256
@@ -598,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         entries.append(row)
         results.append(first.result)
         replays[name] = first.replay
-    report = {"evaluation_version": 1, "policy_version": POLICY_VERSION,
+    report = {"evaluation_version": 2, "policy_version": POLICY_VERSION,
               "lookahead": {"horizon": LOOKAHEAD_HORIZON, "hypotheses": LOOKAHEAD_HYPOTHESES,
                             "nodes": LOOKAHEAD_NODES, "single_limit": LOOKAHEAD_SINGLE_LIMIT},
               "runs": entries, "summary": summarize(tuple(results))}

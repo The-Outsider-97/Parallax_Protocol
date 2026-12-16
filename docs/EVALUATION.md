@@ -95,7 +95,7 @@ test checks deterministic diversity, public readings and aggregate consistency.
 
 ## Result contract
 
-Each terminal evaluation records the scenario digest, qualification profile, rules/schema versions,
+Evaluation report format version 2 records the scenario digest, qualification profile, rules/schema versions,
 policy identity/version, terminal state digest and SHA-256 of exact replay bytes.
 The evaluator reconstructs the replay and compares the entire terminal state.
 The report additionally records objective status, authoritative ranking, final
@@ -166,7 +166,7 @@ with the selected configuration frozen; adjust tuning only after reviewing
 actual traces. Routine CI and manual profiling use this gate. Repetition evidence
 is captured by evaluate_repeated only after actual execution and exact result/replay
 comparison; each report contains a fingerprint pair per repetition. The gate checks
-the stored pairs, count and replay-byte digest. These are trusted in-process records,
+the stored pairs, count and replay-byte digest. It also restores each first replay and reconstructs the complete terminal report through the same projection used by evaluation; mismatched outcome, action counts or other metrics fail the gate. These are trusted in-process records,
 not external signatures or independent replication.
 
 ## Release interpretation

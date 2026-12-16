@@ -230,8 +230,11 @@ candidate commits introduce rules/schema version separation, relay-specific
 telemetry and a late-repair guard, and add tutorial/advanced evaluation profiles.
 Source changes were committed via GitHub. Direct clone and archive download were
 unavailable in the execution environment; the full regression/browser/qualification
-suite was not executed in this session. No new test-pass counts, forecast coverage
-measurements, or advanced policy victories are asserted.
+suite was not executed in this session. The exact client contract test function was executed against the candidate
+served JavaScript in an isolated V8 runtime: 94 assertions passed (including
+rules-version storage keys). This is not a Node CLI or browser result. No new
+Python test-pass counts, forecast coverage measurements, or advanced policy
+victories are asserted.
 
 New or strengthened executable gates:
 - full public-observation equality for different hidden compromise counts, including
