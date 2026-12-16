@@ -19,7 +19,7 @@ from core.rules import (
 )
 from core.scenario import load_scenario, load_scenarios, parse_scenario, parse_tuning
 from core.state import (
-    Action, Event, Resources, ZERO, assert_invariants, state_digest, to_primitive,
+    Action, Event, Resources, ZERO, assert_invariants, state_digest, to_primitive, true_stability,
 )
 from services.forecast import build_hypotheses, forecast
 from services.match import MissionSession
@@ -324,6 +324,27 @@ class LifecycleTests(EngineFixture):
         with self.assertRaises(MatchStateError):
             step(victory, ())
         self.assertEqual(len(build_debrief(victory)["frames"]), 1)
+
+    def test_ranking_distinguishes_stability_within_rounded_mean(self):
+        # Isolate the terminal ranking comparator using immutable terminal
+        # records derived from a real scenario. No transition is simulated here.
+        scenario = replace(self.scenario, rounds=1, demand=(33,), events=(),
+                           relays=tuple(replace(r, strain=0, integrity=100, compromised=False)
+                                        for r in self.scenario.relays))
+        terminal = step(self.fresh(scenario), ())
+        left = replace(terminal, relays=tuple(replace(r, strain=20, compromised=False)
+                                              for r in terminal.relays))
+        # One point of extra strain across six relays leaves the rounded mean
+        # unchanged; higher hardware integrity must not trump exact stability.
+        left = replace(left, relays=(replace(left.relays[0], integrity=99), *left.relays[1:]))
+        right = replace(left, relays=(replace(left.relays[0], strain=21, integrity=100),
+                                      *left.relays[1:]))
+        self.assertEqual(true_stability(left.relays), true_stability(right.relays))
+        self.assertEqual(ranking_key(left)[:3], ranking_key(right)[:3])
+        self.assertEqual(ranking_key(left)[3] - ranking_key(right)[3], 1)
+        self.assertEqual(compare_missions(left, right), 1)
+        self.assertEqual(compare_missions(right, left), -1)
+        self.assertEqual(compare_missions(left, left), 0)
 
     def test_early_collapse(self):
         scenario = replace(self.scenario, relays=tuple(replace(r, strain=84, compromised=True)
