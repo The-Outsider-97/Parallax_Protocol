@@ -38,10 +38,11 @@ def main(argv: list[str] | None = None) -> int:
                                  max_matches=args.max_matches) as app:
             if args.check:
                 health = app.health()
-                valid = app.check_storage()
+                checked = app.check_storage()
                 print(f"Configuration: {health['scenario_count']} validated scenario(s); "
-                      f"rules={health['rules_version']}; database integrity={'ok' if valid else 'FAILED'}")
-                return 0 if valid else 1
+                      f"rules={health['rules_version']}; database integrity=ok; "
+                      f"verified missions={checked['missions']}; receipts={checked['receipts']}")
+                return 0
             server = ParallaxServer(app, token=secrets.token_urlsafe(32), port=args.port)
             try:
                 return serve(server, title=TITLE, version=app.health()["rules_version"],

@@ -8,14 +8,18 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+import os
+import sqlite3
+import stat
 from threading import BoundedSemaphore, Condition
 from typing import Any, Iterator
 
 import yaml
-from applications.tools.errors import AppError
+from applications.tools.errors import AppError, classify_oserror, classify_sqlite
 from logs.logger import get_logger
 
 from core.scenario import load_scenarios
+from core.rules import new_game
 from core.state import RULES_VERSION, SCHEMA_VERSION, Scenario, to_primitive
 from services.forecast import forecast
 from utils.pp_errors import (
@@ -39,6 +43,8 @@ class ParallaxApplication:
                  max_matches: int = DEFAULT_MAX_MATCHES):
         try:
             scenarios = load_scenarios(config_path, force_reload=True)
+            for scenario in scenarios:
+                new_game(scenario)
         except (AppError, OSError, ValueError, yaml.YAMLError) as exc:
             raise ApplicationStartupError(
                 "Parallax scenario configuration could not be loaded.",
@@ -49,7 +55,20 @@ class ParallaxApplication:
         self._active = 0
         self._closing = self._closed = False
         self._forecast_slots = BoundedSemaphore(FORECAST_WORKERS)
-        self._store = MissionStore(Path(data_dir) / "missions.sqlite3", max_matches=max_matches)
+        # Private scenario/replay data must not be readable through the static
+        # server or a shared Unix data directory. Windows uses the caller's ACL.
+        root = Path(data_dir).expanduser().resolve()
+        try:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.name == "posix" and (stat.S_IMODE(root.stat().st_mode) & 0o077
+                                       or root.stat().st_uid != os.getuid()):
+                raise ApplicationStartupError(
+                    "The mission data directory must be private to the current user.",
+                    hint="Choose an owned directory with permissions 0700.",
+                )
+        except OSError as exc:
+            raise classify_oserror(exc, "initialize mission storage") from exc
+        self._store = MissionStore(root / "missions.sqlite3", max_matches=max_matches)
         logger.info("Parallax application initialized | scenarios=%d", len(scenarios))
 
     @contextmanager
@@ -60,6 +79,12 @@ class ParallaxApplication:
             self._active += 1
         try:
             yield
+        except sqlite3.Error as exc:
+            raise classify_sqlite(exc, "access mission storage") from exc
+        except OSError as exc:
+            if isinstance(exc, AppError):
+                raise
+            raise classify_oserror(exc, "access mission storage") from exc
         finally:
             with self._condition:
                 self._active -= 1
@@ -91,9 +116,10 @@ class ParallaxApplication:
             return {"status": "ready", "api_version": API_VERSION, "rules_version": RULES_VERSION,
                     "schema_version": SCHEMA_VERSION, "mode": "solo", "scenario_count": len(self._scenarios)}
 
-    def check_storage(self) -> bool:
+    def check_storage(self) -> dict[str, int]:
+        """Explicit full logical verification, not part of routine health polling."""
         with self._operation():
-            return self._store.integrity()
+            return self._store.audit()
 
     def scenarios(self) -> tuple[dict[str, Any], ...]:
         with self._operation():

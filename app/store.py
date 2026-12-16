@@ -12,14 +12,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from applications.tools.database import Database, Migration
-from applications.tools.validation import new_id, utc_now
+from applications.tools.errors import BadRequest
+from applications.tools.validation import new_id, record_id, utc_now
 
 from core.state import Action, Scenario, to_primitive
 from services.match import MissionSession, MissionView, SessionCheckpoint
 from services.replay import MAX_REPLAY_BYTES
 from utils.pp_errors import (
     CheckpointIntegrityError, IdempotencyConflictError, MatchStateError,
-    MissionCapacityError, MissionNotFoundError, PPError,
+    ApplicationStartupError, MissionCapacityError, MissionNotFoundError, PPError,
 )
 from utils.pp_helpers import (
     canonical_json_bytes, canonical_sha256, decode_canonical_object,
@@ -127,12 +128,73 @@ class MissionStore:
             raise ValueError("max_matches must be between 1 and 10000.")
         self._max_matches = max_matches
         self._db = Database(path, MIGRATIONS, backups_dir=path.parent / "backups")
+        try:
+            if str(self._db.scalar("PRAGMA journal_mode")).lower() != "wal":
+                raise ApplicationStartupError("Mission database requires WAL-capable local storage.")
+            self._db.execute("PRAGMA synchronous=FULL")
+        except BaseException:
+            self._db.close()
+            raise
 
     def close(self) -> None:
         self._db.close()
 
-    def integrity(self) -> bool:
-        return self._db.integrity() == "ok"
+    @staticmethod
+    def _read_receipt(request_id: str, previous: dict[str, Any]) -> MutationReceipt:
+        try:
+            document = decode_canonical_object(previous["receipt"], max_bytes=MAX_RECEIPT_BYTES)
+            if (not is_sha256_digest(previous["fingerprint"])
+                    or previous["digest"] != canonical_sha256({
+                        "fingerprint": previous["fingerprint"], "receipt": document
+                    })):
+                raise CheckpointIntegrityError("Stored command receipt digest is invalid.")
+            result = MutationReceipt(**document)
+            for value in (result.request_id, result.match_id):
+                if type(value) is not str or len(value) != 32:
+                    raise ValueError("Invalid stored identifier.")
+                record_id(value)
+            if (result.request_id != request_id or type(result.revision) is not int
+                    or not 0 <= result.revision <= 600
+                    or result.operation not in ("create", "commit", "resolve", "advance", "delete")
+                    or result.phase not in ("planning", "review", "terminal")
+                    or result.outcome not in ("active", "victory", "complete", "collapse")
+                    or (result.phase == "terminal") != (result.outcome != "active")
+                    or type(result.committed) is not bool or type(result.deleted) is not bool
+                    or result.deleted != (result.operation == "delete")
+                    or (result.committed and result.phase != "planning")):
+                raise CheckpointIntegrityError("Stored command receipt is invalid.")
+            return result
+        except CheckpointIntegrityError:
+            raise
+        except (BadRequest, ValueError, TypeError, KeyError) as exc:
+            raise CheckpointIntegrityError("Stored command receipt is invalid.") from exc
+
+    def audit(self) -> dict[str, int]:
+        """Verify SQLite plus each saved engine state and immutable receipt."""
+        with self._db.transaction():
+            if self._db.integrity() != "ok":
+                raise CheckpointIntegrityError("Mission database integrity check failed.")
+            missions = receipts = 0
+            # Fetch only IDs, then one bounded private record at a time.
+            for row in self._db.rows("SELECT id FROM missions ORDER BY id"):
+                self.session(row["id"])
+                missions += 1
+            cursor = ""
+            while True:
+                page = self._db.rows(
+                    "SELECT request_id FROM command_receipts WHERE request_id > ? ORDER BY request_id LIMIT 256",
+                    (cursor,))
+                if not page:
+                    break
+                for item in page:
+                    cursor = item["request_id"]
+                    previous = self._db.row(
+                        "SELECT fingerprint, receipt, digest FROM command_receipts WHERE request_id = ?", (cursor,))
+                    self._read_receipt(cursor, previous)
+                    receipts += 1
+            if receipts != self._db.scalar("SELECT COUNT(*) FROM command_receipts"):
+                raise CheckpointIntegrityError("Command receipt inventory is inconsistent.")
+            return {"missions": missions, "receipts": receipts}
 
     def _row(self, match_id: str) -> dict[str, Any]:
         row = self._db.row("SELECT * FROM missions WHERE id = ?", (match_id,))
@@ -163,18 +225,7 @@ class MissionStore:
             previous = self._db.row(
                 "SELECT fingerprint, receipt, digest FROM command_receipts WHERE request_id = ?", (request_id,))
             if previous is not None:
-                try:
-                    document = decode_canonical_object(previous["receipt"], max_bytes=MAX_RECEIPT_BYTES)
-                    if previous["digest"] != canonical_sha256({
-                        "fingerprint": previous["fingerprint"], "receipt": document
-                    }):
-                        raise CheckpointIntegrityError("Stored command receipt digest is invalid.")
-                    result = MutationReceipt(**document)
-                    if (result.request_id != request_id or type(result.revision) is not int
-                            or type(result.committed) is not bool or type(result.deleted) is not bool):
-                        raise CheckpointIntegrityError("Stored command receipt is invalid.")
-                except (ValueError, TypeError, KeyError) as exc:
-                    raise CheckpointIntegrityError("Stored command receipt is invalid.") from exc
+                result = self._read_receipt(request_id, previous)
                 if previous["fingerprint"] != fingerprint:
                     raise IdempotencyConflictError("This request ID was already used for a different command.")
                 return result

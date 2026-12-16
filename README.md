@@ -10,7 +10,7 @@ The game is designed to be easy to learn and difficult to master. Its strategic 
 
 Parallax Protocol complements Chronos as an environment for developing and evaluating SLAI. Chronos emphasizes positional and tactical intelligence; Parallax emphasizes systems thinking, causal reasoning, prediction, operational planning, negotiation and adaptation.
 
-**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay and in-process mission sessions. Controller integration, production transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
+**Official repository:** [The-Outsider-97/Parallax_Protocol](https://github.com/The-Outsider-97/Parallax_Protocol). **Development status:** experimental browser prototype at [`src/client/index.html`](src/client/index.html) and an initial authoritative Python core (`pp-core-1`) with strict scenario loading, observation-only forecasts, deterministic replay, durable local mission sessions and a versioned loopback API. Controller integration, remote/multi-user transport, TypeScript client and release-certified balance remain outstanding. Numeric tuning remains provisional.
 
 **Documentation:** [Research foundations and evidence register](docs/RESEARCH.md) · [License](LICENSE). The user guide is reserved at `docs/USER_GUIDE.md` and is not yet populated.
 
@@ -638,8 +638,15 @@ This is the actual repository layout, with comments identifying intended respons
 
 ```text
 Parallax_Protocol/
-├── api/                      # Reserved transport/API package
-├── app/                      # Reserved application entry/lifecycle
+├── api/                      # Versioned local API
+│   ├── contracts.py
+│   └── routes.py
+├── app/                      # Local launcher, runtime and durable store
+│   ├── __main__.py
+│   ├── runtime.py
+│   ├── server.py
+│   ├── store.py
+│   └── web/                  # Authenticated live status/API landing page
 ├── assets/logo.svg
 ├── configs/parallax_config.yaml
 ├── controllers/
@@ -813,8 +820,9 @@ Measure headless simulation throughput, observation and forecast costs, controll
 | `core/` | Versioned immutable Python state, strict scenario schema, resource economy, ten operations and three combinations, integer propagation, hidden telemetry, event timing, faction support, outcomes and ranking. Runtime verification and balance remain release gates. |
 | `services/forecast.py` | Bounded deterministic hypotheses from current observations and public meters, projected through the same transition kernel as real rounds. Selected-hypothesis ranges, not exhaustive historical inference or probability estimates. |
 | `services/replay.py` | Private replay/checkpoint restoration by re-executing every accepted batch and verifying digests; terminal historical debrief reconstruction. |
-| `services/match.py` | In-process single-mission host primitive with owner, revision, observation token, immutable commitment and guarded transitions. Not network authentication, durable storage or Parallel Operations orchestration. |
-| `controllers/`, `services/evaluation.py`, `api/`, `app/` | Reserved interfaces; NPC/SLAI orchestration, evaluation harness and API remain to be implemented. |
+| `services/match.py` | Guarded single-mission lifecycle and private persistent session snapshot, including pending commitments. |
+| `app/`, `api/` | Local single-operator API using shared SLAI HTTP and SQLite tools; transactional mission persistence, immutable command receipts, restart recovery, bounded forecasts and terminal-only debrief/replay. No remote or multi-user transport. |
+| `controllers/`, `services/evaluation.py` | Reserved interfaces; NPC/SLAI orchestration and evaluation harness remain to be implemented. |
 | `src/client/*.ts`, `style.css`, `tests_ts/` | Reserved client and test files; no connected TypeScript build established. |
 | `utils/` | Foundational errors, deterministic helpers, shared config facade and model artifact loader. |
 | `configs/parallax_config.yaml` | Explicit experimental `pp-core-1` tuning and complete Sector Kappa scenario. |
@@ -867,7 +875,7 @@ $env:PYTHONPATH = "C:\path\to\SLAI;$env:PYTHONPATH"
 python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The test suite includes the utility contracts and core regression fixtures for scenarios, operations, simultaneous allocation, event timing, conservation, public information noninterference, replay and mission-session revision guards. Run the tests before merging; passing these fixtures is not sufficient proof of balance, browser conformance or live SLAI integration. There is no Parallax-specific dependency lockfile or production deployment command yet; add verified commands when those components exist.
+The test suite includes application/API persistence, authentication and HTTP contract fixtures, utility contracts and core regression fixtures for scenarios, operations, simultaneous allocation, event timing, conservation, public information noninterference, replay and mission-session revision guards. Run the tests before merging; passing these fixtures is not sufficient proof of balance, browser conformance or live SLAI integration. There is no Parallax-specific dependency lockfile or production deployment command yet; add verified commands when those components exist.
 
 ### 19.2 Headless authoritative engine
 
@@ -893,6 +901,19 @@ if state.phase == "review":
 ```
 
 This example executes a real round and verifies a private replay checkpoint. Do not send `state` or replay bytes to a player/controller. The host should expose only the allowlisted observation and guarded session API. A scenario may terminate before the deadline. See [docs/ENGINE.md](docs/ENGINE.md) for precise v1 contracts, trust boundaries and verification commands.
+
+### 19.3 Local authoritative application
+
+With the compatible SLAI checkout on PYTHONPATH, launch the local single-operator API:
+
+```bash
+python -m app --check
+python -m app --port 0
+```
+
+The check validates the scenario catalog and verifies SQLite, saved missions, pending commitments and command receipts. It opens the configured data directory and may initialize/migrate the database. The launcher prints a token-bearing loopback link; open it locally to establish the authenticated cookie. Its landing page reports actual API health, scenarios and saved mission metadata; it is not the final gameplay frontend.
+
+See [docs/API.md](docs/API.md) for all endpoints, commands, idempotency, privacy, restart recovery and security boundaries. The legacy prototype is not served by the authoritative application. No raw private replay or debrief can be downloaded during an active mission.
 
 ## 20. Contributing and licensing
 

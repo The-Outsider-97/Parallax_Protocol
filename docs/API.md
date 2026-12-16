@@ -1,0 +1,131 @@
+# Local application and API — version 1
+
+Parallax's authoritative Python engine is exposed through a local single-operator application. This layer does not implement gameplay a second time, substitute an NPC for SLAI, or claim to be the final TypeScript client.
+
+## Start and verify
+
+Make the compatible SLAI checkout available on PYTHONPATH (see the README). The reference dependency remains SLAI-v.2.5 at commit c8c30da9754040e9a6edb1dbb3fc9e6b0a3e319e.
+
+```bash
+python -m app --check
+python -m app --port 0 --no-browser
+```
+
+The launcher also accepts `--config PATH`, `--data-dir PATH` and `--max-matches N` (default 128, range 1–10000). It always binds IPv4 loopback; port 0 selects a free port. It never silently switches to another interpreter, installs dependencies or supplies fallback rules/configuration.
+
+Data lives in SLAI's standard per-application directory, or the explicitly selected private directory, in `missions.sqlite3`. On Unix the directory must be owned by the current user and inaccessible to group/other users (0700 is recommended). On Windows the operator must ensure the directory's ACL is private. The application uses shared SLAI Database migrations, WAL and FULL synchronous commits. The data directory is not served as web content. The explicit check initializes/migrates storage if necessary and checks SQLite integrity, every stored checkpoint and all retained command receipts. It is not a game-balance benchmark or a network security certification.
+
+Open the printed token-bearing URL locally. The shared server exchanges the token for its HttpOnly, SameSite=Strict cookie and redirects to a clean URL. Treat the printed URL, local data directory, database, backups and console as private. The status landing page reads actual health and saved mission metadata. It has no fake gameplay or remote networking.
+
+## Contracts
+
+All API routes start with `/api/v1`. The shared SLAI HTTP layer requires the session cookie and validates Host; mutation methods require the `X-SLAI-parallax` marker and reject foreign browser Origins. JSON requests use Content-Type application/json (UTF-8). The API rejects duplicate object keys, floats/non-finite values, unsupported fields, invalid Unicode, ambiguous framing, compressed/chunked request bodies and bodies over 64 KiB. Read requests accept only the documented query parameters. IDs are 32 lowercase hexadecimal characters; scenario IDs use the versioned scenario identifier format. Revisions are integers; observation tokens are public SHA-256 identifiers, not credentials.
+
+Normal JSON response: `{"ok":true,"data":...}`. Errors use the shared `{"ok":false,"error":{"code":"...","message":"..."}}` envelope with HTTP status. No private state, paths, tokens or raw exceptions are intentionally included in domain errors. A terminal replay download returns the actual JSON replay file, not an envelope.
+
+| Method | Path (after /api/v1) | Input / result |
+| --- | --- | --- |
+| GET | /health | Actual initialized application/rules/schema version, solo mode and scenario count |
+| GET | /scenarios | Public IDs, titles, rounds and graph sizes only |
+| GET | /matches | offset (default 0), limit (default 25, max 100); public summaries |
+| POST | /matches | request_id, scenario_id; 201 mutation receipt |
+| GET | /matches/{match_id} | Current MissionView: revision, commitment, public observation/token and legal actions |
+| POST | /matches/{match_id}/commit | request_id, revision, observation_token, actions; immutable commitment |
+| POST | /matches/{match_id}/resolve | request_id, revision; apply the locked batch once |
+| POST | /matches/{match_id}/advance | request_id, revision; prepare next planning round |
+| POST | /matches/{match_id}/forecast | revision, observation_token, actions; optional horizon, max_hypotheses, node_budget |
+| GET | /matches/{match_id}/debrief | Terminal only; start_round (default 1), limit (default 5, max 10); historical frames |
+| GET | /matches/{match_id}/replay | Terminal only; verified private replay download |
+| DELETE | /matches/{match_id} | request_id, revision, confirm=true; delete an uncommitted mission |
+
+The app assigns the local operator identity; HTTP callers cannot claim a different participant or inject authoritative state. Competitive modes, remote identities, external controllers, import of arbitrary replays and network-facing multiplayer are not implemented here.
+
+### Command receipt and retry protocol
+
+Every successful mutation returns a small stable receipt:
+
+```json
+{
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "operation": "commit",
+  "match_id": "fedcba9876543210fedcba9876543210",
+  "revision": 1,
+  "phase": "planning",
+  "outcome": "active",
+  "committed": true,
+  "deleted": false
+}
+```
+
+IDs are illustrative, not actual saved missions. Generate a fresh request_id per distinct operation. Retry an uncertain operation using the **same request_id and exact payload**, including the original revision/token. JSON object key order is irrelevant; array order is significant for request identity even though authoritative action resolution canonicalizes order. A successful retry returns its original receipt, not a new mutation or necessarily the latest view. A key reused for a different command returns 409. Failed validation or a rolled-back transaction writes no successful receipt.
+
+Always GET the current mission after a receipt to obtain a new planning token and revision. Create starts at revision 0; commit, resolve and advance each increment revision. A review is not the next planning round. An empty actions array is a committed pass. Resolve requires a prior lock; advance requires a nonterminal review. Do not retry by creating a new request ID unless you intend a new command.
+
+Deletion requires explicit confirmation, current revision and no unresolved commitment. It removes the mission record; a minimal historical command receipt remains so retries cannot recreate or reapply an old operation. There is no automatic expiration of receipts in v1. Deletion is not a secure erase of SQLite free pages, WAL, backups or exported files.
+
+### Minimal real client example
+
+After starting the server, replace the printed URL below with the actual one. The example uses only Python's standard library and the real HTTP API; it commits and resolves an audit/stabilize combination.
+
+```python
+import http.cookiejar
+import json
+import urllib.request
+import uuid
+from urllib.parse import urlsplit
+
+launch_url = "http://127.0.0.1:PORT/?token=ACTUAL_TOKEN"
+parts = urlsplit(launch_url)
+base = f"{parts.scheme}://{parts.netloc}"
+opener = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+)
+with opener.open(launch_url) as response:
+    response.read()
+
+def call(path, body=None):
+    raw = None if body is None else json.dumps(body).encode("utf-8")
+    headers = {} if raw is None else {
+        "Content-Type": "application/json", "X-SLAI-parallax": "1"
+    }
+    request = urllib.request.Request(base + "/api/v1" + path, data=raw, headers=headers)
+    with opener.open(request) as response:
+        return json.load(response)["data"]
+
+def key():
+    return uuid.uuid4().hex
+
+created = call("/matches", {"request_id": key(), "scenario_id": "kappa-01"})
+path = "/matches/" + created["match_id"]
+view = call(path)
+plan = [{"kind": "audit", "target": "C4"}, {"kind": "stabilize", "target": "C4"}]
+locked = call(path + "/commit", {
+    "request_id": key(), "revision": view["revision"],
+    "observation_token": view["observation_token"], "actions": plan
+})
+review = call(path + "/resolve", {"request_id": key(), "revision": locked["revision"]})
+if review["phase"] == "review":
+    call(path + "/advance", {"request_id": key(), "revision": review["revision"]})
+print(call(path)["observation"]["round"])
+```
+
+## Persistence, recovery and trust boundary
+
+A mutation runs in a shared SQLite BEGIN IMMEDIATE transaction. The database, not an in-memory cache, is the source of truth. The host restores a verified replay into the real MissionSession, revalidates the pending lock and exact revision, performs the requested lifecycle operation and persists the new replay, lock, public summary and receipt in the same transaction. An exception rolls back both the mutation and receipt. Independent application processes opening the same database serialize writes through SQLite. No filesystem write-in-place fallback is used for mission state.
+
+A checkpoint digest binds mission ID, local participant, revision, replay bytes and pending bytes. Replay restoration also verifies every engine round digest. Pending empty arrays are distinct from a missing commitment. SQLite provides transactional recovery; the hashes detect inconsistent stored data but do not authenticate a maliciously rewritten database. Local operator files remain trusted host storage, not a sandbox against a privileged process.
+
+A new scenario catalog is loaded at process startup; existing missions restore their frozen scenario, not the current YAML. Unsupported rules/schema versions are refused. Idempotency keys and receipts survive restart. The explicit full storage check verifies all saved missions and receipts. No automatic repair or discard of corrupt records occurs.
+
+Forecasts run only against a current uncommitted observation. Defaults: five rounds, 64 hypotheses, 100000 search nodes. HTTP limits: ten rounds, 128 hypotheses and 100000 nodes; two concurrent forecasts per application process, otherwise 429. Forecasts are read-only and report the revision/token used, which may be older than a concurrent mutation by the time the result arrives. They never receive true hidden state. Debriefs are paginated and private replay export is refused before termination. The local operator receives terminal hidden state by design.
+
+This is a local service, not a hardened public server. It reuses SLAI's authentication and CSP, sets a finite socket timeout and rejects ambiguous framing. It does not claim process isolation, remote TLS, per-user identities, multi-tenant authorization, denial-of-service resistance against other local processes, database encryption or operating-system sandboxing. Full replay reconstruction on each read/write prioritizes correctness and needs performance profiling for large scenarios. Receipts are retained; production retention/export and migration policies remain a separate decision.
+
+## Verification
+
+```bash
+python -m compileall -q app api core services utils tests
+python -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Application regressions exercise actual temporary SQLite files, restart with empty/nonempty committed batches, concurrent retries, transaction rollback via SQLite trigger, checkpoint/receipt corruption, terminal export, debrief paging, loopback authentication, request marker and Origin checks, invalid/oversized JSON, and actual API round transitions. They do not mock the rules engine or configuration infrastructure. Run the entire suite against the actual pinned SLAI checkout before release.

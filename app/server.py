@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from applications.tools.errors import LimitExceeded
 from applications.tools.server import Handler, Identity, LocalServer, ServerOptions
@@ -37,6 +37,12 @@ class ParallaxHandler(Handler):
             if int(length) > MAX_API_BODY:
                 self.close_connection = True
                 raise LimitExceeded("The request body is too large.")
+        try:
+            pairs = parse_qsl(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=8)
+        except ValueError as exc:
+            raise APIRequestError("Too many query parameters.") from exc
+        if len(pairs) != len(query):
+            raise APIRequestError("Duplicate query parameters are not supported.")
         return super()._api(path, query)
 
 
