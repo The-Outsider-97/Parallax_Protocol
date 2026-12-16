@@ -131,6 +131,13 @@ def competition_step(app: ParallaxApplication, request: Request):
         c.actions(body) if "actions" in body else None))
 
 
+def competition_forecast(app: ParallaxApplication, request: Request):
+    body = c.read_object(request, {"revision", "observation_token", "actions"},
+                         optional={"horizon", "max_hypotheses", "node_budget"})
+    return ok(app.competition_project(c.match_id(request), c.revision(body),
+        c.observation_token(body), c.actions(body), **c.forecast_options(body)))
+
+
 def competition_cancel(app: ParallaxApplication, request: Request):
     body = c.read_object(request, {"request_id", "revision"})
     return ok(app.competition_cancel(c.match_id(request), c.request_id(body), c.revision(body)))
@@ -152,6 +159,7 @@ def build_router() -> Router:
         ("GET", "/competitions/{match_id}", competition_view),
         ("POST", "/competitions/{match_id}/step", competition_step),
         ("POST", "/competitions/{match_id}/cancel", competition_cancel),
+        ("POST", "/competitions/{match_id}/forecast", competition_forecast),
         ("GET", "/competitions/{match_id}/replay/{side}", competition_replay),
         ("GET", "/scenarios", scenarios),
         ("GET", "/matches", list_matches),

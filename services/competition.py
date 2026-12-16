@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from secrets import token_hex
+import re
 from typing import Any
 
 from controllers.base import decide
@@ -18,6 +20,7 @@ from core.observation import observe, observation_digest
 from core.rules import begin_round, commit_batch, compare_missions, new_game, resolve_round, terminal_debrief
 from core.state import GameState, Scenario, scenario_digest, to_primitive
 from services.replay import build_replay, restore_replay
+from services.scenario_variants import competitive_variant, COMPETITIVE_VERSION
 from utils.pp_errors import (
     APIRequestError, CheckpointIntegrityError, ControllerDependencyError,
     MatchStateError, ObservationAccessError,
@@ -73,6 +76,7 @@ class Competition:
     npc_version: str
     slai_version: str
     canceled: bool = False
+    seed: str | None = None
 
     @property
     def status(self) -> str:
@@ -91,14 +95,18 @@ def create_competition(match_id: str, mode: str, scenario: Scenario, runtime: Co
     if type(mode) is not str or mode not in MODES:
         raise APIRequestError("Unsupported Parallel Operations mode.")
     revision = runtime.revision() if "S" in MODES[mode] else None
-    return Competition(match_id, mode, 0, new_game(scenario), new_game(scenario),
-                       revision, NPC_VERSION, SLAI_VERSION)
+    seed = token_hex(16) if scenario.qualification_profile == "advanced" else None
+    frozen = competitive_variant(scenario, seed) if seed is not None else scenario
+    return Competition(match_id, mode, 0, new_game(frozen), new_game(frozen),
+                       revision, NPC_VERSION, SLAI_VERSION, seed=seed)
 
 
 def assert_pair(pair: Competition) -> None:
     if (pair.mode not in MODES or type(pair.revision) is not int or pair.revision < 0
             or type(pair.canceled) is not bool
             or ("S" in MODES[pair.mode]) != (pair.slai_revision is not None)
+            or (pair.left.scenario.qualification_profile == "advanced") != (pair.seed is not None)
+            or (pair.seed is not None and (type(pair.seed) is not str or not re.fullmatch(r"[a-f0-9]{32}", pair.seed)))
             or scenario_digest(pair.left.scenario) != scenario_digest(pair.right.scenario)):
         raise CheckpointIntegrityError("Invalid competitive checkpoint.")
     states = (pair.left, pair.right)
@@ -134,7 +142,8 @@ def public_view(pair: Competition) -> dict[str, Any]:
         result["result"] = {"winner": "left" if comparison > 0 else "right" if comparison < 0 else "tie",
                             "left": terminal_debrief(pair.left), "right": terminal_debrief(pair.right),
                             "npc_version": pair.npc_version, "slai_version": pair.slai_version,
-                            "slai_revision": pair.slai_revision}
+                            "slai_revision": pair.slai_revision, "seed": pair.seed,
+                            "generator_version": COMPETITIVE_VERSION if pair.seed else None}
     return result
 
 

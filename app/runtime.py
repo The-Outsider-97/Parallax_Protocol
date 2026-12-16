@@ -23,6 +23,7 @@ from core.rules import new_game
 from core.state import RULES_VERSION, SCHEMA_VERSION, Scenario, to_primitive
 from services.forecast import forecast
 from services.competition import ControllerRuntime, MODES
+from core.observation import observe, observation_digest
 from .competition import CompetitionStore
 from utils.pp_errors import (
     ApplicationClosedError, ApplicationStartupError, ForecastBusyError,
@@ -175,6 +176,25 @@ class ParallaxApplication:
     def competition_step(self, match_id, request_id, revision, token, actions):
         with self._operation():
             return self._competitions.step(match_id, request_id, revision, token, actions)
+
+    def competition_project(self, match_id, revision, token, actions, *, horizon, max_hypotheses, node_budget):
+        with self._operation():
+            if not self._forecast_slots.acquire(blocking=False):
+                raise ForecastBusyError("Forecast capacity is busy.")
+            try:
+                pair = self._competitions.pair(match_id)
+                if (pair.status != "active" or not pair.human or pair.left.phase != "planning"
+                        or pair.revision != revision):
+                    raise MatchStateError("Forecast requires current active human planning revision.")
+                observation = observe(pair.left)
+                if observation_digest(observation) != token:
+                    raise MatchStateError("Observation token is stale.")
+                result = forecast(observation, actions, horizon=horizon,
+                                  max_hypotheses=max_hypotheses, node_budget=node_budget)
+                return {"match_id": match_id, "revision": revision, "observation_token": token,
+                        "forecast": to_primitive(result)}
+            finally:
+                self._forecast_slots.release()
 
     def competition_cancel(self, match_id, request_id, revision):
         with self._operation():

@@ -44,7 +44,7 @@ def _encoded(pair: Competition):
     meta = {"version": VERSION, "id": pair.id, "mode": pair.mode,
             "revision": pair.revision, "canceled": pair.canceled,
             "slai_revision": pair.slai_revision, "npc_version": pair.npc_version,
-            "slai_version": pair.slai_version}
+            "slai_version": pair.slai_version, "seed": pair.seed}
     left, right = build_replay(pair.left), build_replay(pair.right)
     digest = canonical_sha256({"metadata": meta, "left": sha256(left).hexdigest(),
                                "right": sha256(right).hexdigest()})
@@ -55,7 +55,7 @@ def _restore(row) -> Competition:
     try:
         meta = decode_canonical_object(row["metadata"], max_bytes=4096)
         if set(meta) != {"version", "id", "mode", "revision", "canceled", "slai_revision",
-                         "npc_version", "slai_version"} or meta.pop("version") != VERSION:
+                         "npc_version", "slai_version", "seed"} or meta.pop("version") != VERSION:
             raise ValueError("Unsupported competition version.")
         strict_record_id(meta["id"])
         left, right = row["left_replay"], row["right_replay"]

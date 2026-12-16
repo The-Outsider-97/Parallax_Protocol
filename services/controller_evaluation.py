@@ -6,8 +6,6 @@ failures remain failures and never receive synthetic outcomes or NPC scores.
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
-from hashlib import sha256
 import json
 from pathlib import Path
 import platform
@@ -23,6 +21,7 @@ from core.rules import new_game
 from core.scenario import load_scenario
 from core.state import RULES_VERSION, SCHEMA_VERSION, Scenario, scenario_digest, to_primitive
 from services.evaluation import evaluate
+from services.scenario_variants import HOLDOUT_VERSION, holdout_variant
 from utils.pp_errors import PPError, StateInvariantError
 from utils.pp_helpers import canonical_sha256
 
@@ -36,55 +35,7 @@ BASELINES = {
 }
 SLAI_ARMS = {"slai-reasoning": "reasoning", "slai-full": "full"}
 ARMS = tuple(BASELINES) + tuple(SLAI_ARMS)
-HOLDOUT_VERSION = "pp-holdout-1"
 HOLDOUT_SEEDS = (1103, 1709, 2903)
-
-
-def holdout_variant(scenario: Scenario, seed: int) -> Scenario:
-    """Predeclared deterministic perturbations, not fitted to policy outcomes.
-
-    Preserve topology, load, deadlines, resources and hysteresis classes.
-    Vary initial strain/integrity/trust and event severity. The host alone
-    owns seeds and complete scenario definitions; workers get public facts.
-    """
-    if scenario.qualification_profile != "advanced":
-        raise ValueError("Holdout variants require an advanced base scenario.")
-    if type(seed) is not int or not 1 <= seed <= 2**31 - 1:
-        raise ValueError("Invalid holdout seed.")
-    if len(scenario.id) + len(str(seed)) + 2 > 64:
-        raise ValueError("Holdout scenario identifier exceeds limit.")
-    def delta(key: str, radius: int) -> int:
-        raw = sha256(f"{HOLDOUT_VERSION}/{seed}/{key}".encode("utf-8")).digest()
-        return int.from_bytes(raw[:8], "big") % (2 * radius + 1) - radius
-    def bounded(value, lo, hi):
-        return max(lo, min(hi, value))
-    t = scenario.tuning
-    relays = tuple(
-        r if r.offline else replace(
-            r, strain=bounded(r.strain + delta(r.id + "/strain", 6),
-                              t.recovered_at + 1 if r.compromised else 0,
-                              t.offline_at - 1 if r.compromised else t.compromised_at - 1),
-            integrity=bounded(r.integrity + delta(r.id + "/integrity", 5), 0, 100))
-        for r in scenario.relays
-    )
-    factions = tuple(replace(
-        f, trust=bounded(f.trust + delta(f.id + "/trust", 4),
-                         0 if f.trust <= t.hostile_trust else t.hostile_trust + 1,
-                         t.hostile_trust if f.trust <= t.hostile_trust else 100))
-        for f in scenario.factions)
-    events = []
-    for e in scenario.events:
-        if e.kind in ("strain", "trunk"):
-            magnitude = bounded(abs(e.amount) + delta(e.id + "/amount", 5), 1, 100)
-            amount = magnitude if e.amount > 0 else -magnitude
-            target = e.target if e.destination is None else f"{e.target}–{e.destination}"
-            text = f"{e.id}: {target} {e.kind} change {amount:+d}."
-            e = replace(e, amount=amount, text=text)
-        events.append(e)
-    variant = replace(scenario, id=f"{scenario.id}-h{seed}", title=f"{scenario.title} / holdout {seed}",
-                      relays=relays, factions=factions, events=tuple(events))
-    new_game(variant)  # real authoritative initial-state invariants
-    return variant
 
 
 def run_arm(scenario, arm: str, *, python: Path | None, checkout: Path | None,
