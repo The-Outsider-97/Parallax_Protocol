@@ -18,7 +18,7 @@ from core.scenario import load_scenario
 from core.state import Action, scenario_digest
 from services.evaluation import (
     POLICIES, POLICY_VERSION, STRESS_POLICIES, evaluate, idle, main,
-    profile_primitives, profile_storage, summarize,
+    profile_primitives, profile_storage, qualification, summarize,
 )
 from services.replay import restore_replay
 from utils.pp_errors import InvalidActionError
@@ -57,6 +57,15 @@ class EvaluationTests(unittest.TestCase):
                 results.append(result)
         summary = summarize(tuple(results))
         self.assertEqual(summary["observed_victory"], any(r.outcome == "victory" for r in results))
+        gate = qualification(tuple(results), repeat=2)
+        self.assertEqual(gate["checks"]["complete_policy_portfolio"], True)
+        self.assertEqual(gate["checks"]["repeated_replay_evidence"], True)
+        self.assertEqual(gate["status"], "pass" if all(gate["checks"].values()) else "fail")
+        # A partial portfolio cannot qualify, even if its only policy wins.
+        partial = qualification(tuple(results[:1]), repeat=2)
+        self.assertEqual(partial["status"], "fail")
+        self.assertFalse(partial["checks"]["complete_policy_portfolio"])
+        self.assertFalse(qualification(tuple(results), repeat=1)["checks"]["repeated_replay_evidence"])
         self.assertEqual(summary["highest_ranked_policies"],
                          sorted(r.policy_id for r in results if r.ranking == max(x.ranking for x in results)))
 
@@ -111,6 +120,12 @@ class EvaluationTests(unittest.TestCase):
         metrics = profile_storage(self.scenario, idle, config_path=None, expected=run)
         self.assertTrue({"startup", "create", "view", "commit", "resolve", "restart",
                          "forecast", "audit", "export", "close"} <= set(metrics))
+
+    def test_qualification_requires_complete_repeated_portfolio(self):
+        for args in (["--qualify", "--policy", "idle"], ["--qualify", "--repeat", "1"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
+                main(args)
+            self.assertEqual(exc.exception.code, 2)
 
     def test_cli_writes_report_and_actual_private_replay(self):
         with tempfile.TemporaryDirectory() as root:
