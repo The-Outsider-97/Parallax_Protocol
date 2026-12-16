@@ -12,7 +12,7 @@ from typing import Any
 
 from utils.pp_errors import MatchStateError, StateInvariantError
 from utils.pp_helpers import canonical_edge, clamp_int, round_half_up
-from .actions import LockedBatch, apply_batch, validate_batch, legal_intents
+from .actions import LockedBatch, apply_batch, validate_batch, validate_locked_batch, legal_intents
 from .economy import regenerate, reserve_income
 from .factions import update_factions
 from .network import complete_repairs, delivered_service, propagate
@@ -188,11 +188,7 @@ def resolve_round(state: GameState, batch: LockedBatch) -> GameState:
     idempotency; a pure function cannot prevent a caller retaining old states.
     """
     assert_invariants(state)
-    if state.phase != "planning" or type(batch) is not LockedBatch:
-        raise MatchStateError("A planning snapshot and locked batch are required.")
-    expected = commit_batch(state, batch.actions)
-    if batch != expected:
-        raise MatchStateError("Locked batch does not match the planning snapshot.")
+    batch = validate_locked_batch(observe(state), batch)
     s, round_no = state.scenario, state.round
     t = s.tuning
     demand = s.demand[round_no - 1]
