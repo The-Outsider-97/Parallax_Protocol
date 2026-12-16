@@ -27,6 +27,8 @@ class MissionView:
     observation_token: str
     observation: Observation
     legal_actions: tuple[Action, ...]
+    # Owner-only intent, not part of the controller's public Observation.
+    committed_actions: tuple[Action, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,8 @@ class MissionSession:
         observation = observe(self._state)
         return MissionView(self._match_id, self._participant, self._revision,
                            self._batch is not None, observation_digest(observation), observation,
-                           () if self._batch is not None else legal_intents(observation))
+                           () if self._batch is not None else legal_intents(observation),
+                           None if self._batch is None else self._batch.actions)
 
     def view(self, match_id: str, participant: str) -> MissionView:
         with self._lock:
