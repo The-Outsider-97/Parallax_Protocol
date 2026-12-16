@@ -9,8 +9,7 @@ or
 """
 from __future__ import annotations
 
-import hashlib
-import json
+import re
 from pathlib import Path
 import tempfile
 from threading import Thread
@@ -71,7 +70,6 @@ def main():
                     expect(page.locator("#relay-detail")).to_contain_text("reported strain")
                     # Plan a real audit; the option index is a UI detail, so
                     # select by the visible label generated from the actual API.
-                    import re
                     option = page.locator("#operation option").filter(has_text=re.compile(r"^audit · C4 ·")).first
                     page.locator("#operation").select_option(value=option.get_attribute("value"))
                     page.locator("#add").click()
@@ -105,6 +103,7 @@ def main():
                     expect(page.locator("#terminal")).to_be_visible()
                     expect(page.locator("#summary")).to_contain_text("true stability")
                     expect(page.locator("#frames details").first).to_be_visible()
+                    expect(page.locator("#sync")).to_be_enabled()
                     while page.locator("#more").is_enabled():
                         before = page.locator("#frames details").count()
                         page.locator("#more").click()
