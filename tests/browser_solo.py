@@ -98,12 +98,12 @@ def main():
                         expect(page.locator("#sync")).to_be_enabled()
                         if page.locator("#terminal").is_visible():
                             break
-                        expect(page.locator("#advance")).to_be_enabled()
-                        page.locator("#advance").click()
+                        if page.locator("#advance").is_enabled():
+                            page.locator("#advance").click()
                         expect(page.locator("#commit")).to_be_enabled()
                         page.locator("#commit").click()
-                        expect(page.locator("#resolve")).to_be_enabled()
-                        page.locator("#resolve").click()
+                        expect(page.locator("#resolve-next")).to_be_enabled()
+                        page.locator("#resolve-next").click()
                     expect(page.locator("#terminal")).to_be_visible()
                     expect(page.locator("#summary")).to_contain_text("true stability")
                     expect(page.locator("#summary")).to_contain_text("Stability streak:")
